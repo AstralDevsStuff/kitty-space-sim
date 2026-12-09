@@ -1,3 +1,5 @@
+import { Capacitor } from "@capacitor/core";
+
 /** Phone/tablet vs desktop — touch HUD, GPU tier (see style.css + main.ts). */
 export type DeviceKind = "phone" | "tablet" | "desktop";
 
@@ -50,6 +52,7 @@ function isAppleTouchUa(): boolean {
 }
 
 function queryTouchPrimary(): boolean {
+  if (Capacitor.isNativePlatform()) return true;
   const narrow = window.matchMedia("(max-width: 820px)").matches;
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const noHover = window.matchMedia("(hover: none)").matches;

@@ -35,7 +35,9 @@ Default guidance is **Manual**. Press **G** for ascent autopilot or other modes.
 
 On phones: **Steer** stick, throttle slider on the left, **STAGE** on the right, **Map / Warp / SAS** in the top-left. No D-pad.
 
-**PWA (iPhone / iPad):** after `npm run build`, run `npm run preview` or host the `dist/` folder over **HTTPS** (Safari requires a secure origin for Add to Home Screen). Open in Safari → **Share** → **Add to Home Screen**. `manifest.webmanifest` and `sw.js` install a home-screen icon and offline shell.
+**Android APK (real install):** `npm run android:apk` — see `ANDROID.md`. Sideload `KittySpace-debug.apk`. Not a home-screen bookmark.
+
+**PWA (iPhone / iPad, no Mac):** App Store IPAs cannot be built from Windows. After `npm run build`, host `dist/` over **HTTPS**, open in Safari → **Share** → **Add to Home Screen**.
 
 **Realism:** mission clock drives day/night at the pad; re-entry heating uses dynamic pressure × speed; hangar missions (**Pad dress rehearsal**, **Kármán hop**, **Orbit attempt**) — dress rehearsal shows convoy and suited figure at the pad.
 

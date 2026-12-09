@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .cursor/hooks/auto-push-aether.ps1",
+        "timeout": 120,
+        "loop_limit": 1
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .cursor/hooks/auto-push-aether.ps1",
+        "timeout": 120,
+        "loop_limit": 1
+      }
+    ]
+  }
+}
