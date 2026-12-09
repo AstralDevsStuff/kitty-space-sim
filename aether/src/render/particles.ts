@@ -9,7 +9,7 @@ export type NozzleEmitter = {
   plume?: THREE.Mesh;
 };
 
-const MAX = 4096;
+const DEFAULT_MAX = 4096;
 
 type Slot = {
   life: number;
@@ -68,13 +68,17 @@ export class ExhaustParticles {
   private padSteam = 0;
   private cursor = 0;
   private acc = 0;
+  private rate = 1;
+  private readonly max: number;
   private readonly worldPos = new THREE.Vector3();
   private readonly worldDir = new THREE.Vector3();
   private readonly tmp = new THREE.Vector3();
   private readonly rootWorld = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene) {
-    for (let i = 0; i < MAX; i++) {
+  constructor(scene: THREE.Scene, maxParticles = DEFAULT_MAX, spawnRate = 1) {
+    this.max = Math.max(64, maxParticles);
+    this.rate = Math.max(0.15, Math.min(1, spawnRate));
+    for (let i = 0; i < this.max; i++) {
       this.slots.push({
         life: 0,
         maxLife: 1,
@@ -86,9 +90,9 @@ export class ExhaustParticles {
       });
     }
     this.geom = new THREE.BufferGeometry();
-    this.posAttr = new THREE.BufferAttribute(new Float32Array(MAX * 3), 3);
-    this.colAttr = new THREE.BufferAttribute(new Float32Array(MAX * 3), 3);
-    this.sizeAttr = new THREE.BufferAttribute(new Float32Array(MAX), 1);
+    this.posAttr = new THREE.BufferAttribute(new Float32Array(this.max * 3), 3);
+    this.colAttr = new THREE.BufferAttribute(new Float32Array(this.max * 3), 3);
+    this.sizeAttr = new THREE.BufferAttribute(new Float32Array(this.max), 1);
     this.geom.setAttribute("position", this.posAttr);
     this.geom.setAttribute("color", this.colAttr);
     this.geom.setAttribute("aSize", this.sizeAttr);
@@ -129,11 +133,11 @@ export class ExhaustParticles {
     size: number,
     rgb: [number, number, number],
   ): void {
-    for (let n = 0; n < MAX; n++) {
-      const i = (this.cursor + n) % MAX;
+    for (let n = 0; n < this.max; n++) {
+      const i = (this.cursor + n) % this.max;
       const s = this.slots[i];
       if (s.life > 0) continue;
-      this.cursor = (i + 1) % MAX;
+      this.cursor = (i + 1) % this.max;
       s.life = life;
       s.maxLife = life;
       s.kind = kind;
@@ -176,12 +180,12 @@ export class ExhaustParticles {
       this.worldDir.sub(this.rootWorld).normalize();
 
       const r = Math.min(1.6, em.radius);
-      const nCore = 1 + Math.floor(th * 3);
+      const nCore = Math.max(1, Math.floor((1 + th * 3) * this.rate));
       for (let n = 0; n < nCore; n++) {
         this.spawn(0, this.tmp, this.worldDir, r * 2.2, 55 + th * 90, 0.18 + Math.random() * 0.1, r * 2.4, [1, 0.92, 0.75]);
         this.spawn(1, this.tmp, this.worldDir, r * 6, 40 + th * 70, 0.4 + Math.random() * 0.2, r * 3.2, em.color);
       }
-      if (altM < 50_000 && air > 0.08) {
+      if (this.rate > 0.55 && altM < 50_000 && air > 0.08) {
         this.worldPos.copy(this.tmp).addScaledVector(this.worldDir, 8 + th * 10);
         this.spawn(2, this.worldPos, this.worldDir, 14, 18 + th * 22, 1.4 + Math.random(), 5 + r * 2, [0.62, 0.64, 0.68]);
       }
@@ -205,7 +209,7 @@ export class ExhaustParticles {
     }
     this.stagingBursts = this.stagingBursts.filter((b) => b.life > 0);
 
-    for (let i = 0; i < MAX; i++) {
+    for (let i = 0; i < this.max; i++) {
       const s = this.slots[i];
       if (s.life <= 0) {
         this.posAttr.setXYZ(i, 0, -1e6, 0);

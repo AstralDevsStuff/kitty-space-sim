@@ -2,74 +2,124 @@ import * as THREE from "three";
 import { EARTH_R, V3, surfacePoint } from "../sim/math";
 import { LAUNCH_SITES, LaunchSite } from "../sim/sites";
 
+const PAD_LIFT = 14_000;
+const DOT_R = 2_600;
+const HIT_R = 42_000;
+
 function labelTexture(text: string, hot: boolean): THREE.CanvasTexture {
   const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 48;
+  c.width = 384;
+  c.height = 64;
   const g = c.getContext("2d")!;
-  g.clearRect(0, 0, 256, 48);
-  g.font = "600 18px Barlow, sans-serif";
+  g.clearRect(0, 0, 384, 64);
+  g.font = hot ? "600 22px Barlow, sans-serif" : "500 17px Barlow, sans-serif";
   g.textAlign = "left";
   g.textBaseline = "middle";
-  const w = Math.min(240, g.measureText(text).width + 16);
-  g.fillStyle = hot ? "rgba(8,12,20,0.72)" : "rgba(8,12,20,0.48)";
-  g.fillRect(0, 8, w, 32);
-  g.fillStyle = hot ? "#ffe4c4" : "rgba(230,228,220,0.88)";
-  g.fillText(text, 8, 24);
+  const pad = 10;
+  const w = Math.min(360, g.measureText(text).width + pad * 2);
+  g.fillStyle = hot ? "rgba(6, 10, 18, 0.82)" : "rgba(6, 10, 18, 0.55)";
+  g.fillRect(0, 14, w, 36);
+  if (hot) {
+    g.strokeStyle = "rgba(224, 122, 61, 0.9)";
+    g.lineWidth = 2;
+    g.strokeRect(1, 15, w - 2, 34);
+  }
+  g.fillStyle = hot ? "#ffe8d0" : "rgba(220, 228, 238, 0.92)";
+  g.fillText(text, pad, 32);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
-function makeDot(color: number, radius: number, additive = false): THREE.Mesh {
-  const mat = new THREE.MeshBasicMaterial({
-    color,
-    transparent: true,
-    opacity: additive ? 0.55 : 1,
-    depthWrite: false,
-    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-  });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 10, 8), mat);
+function makePadDot(color: number, radius: number): THREE.Mesh {
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(radius, 10, 8),
+    new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    }),
+  );
   mesh.renderOrder = 6;
   return mesh;
 }
 
+function makeSelectRing(): THREE.Mesh {
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(DOT_R * 1.55, DOT_R * 2.05, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xe07a3d,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  ring.renderOrder = 5;
+  ring.visible = false;
+  return ring;
+}
+
+function makeCraftMarker(): THREE.Group {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.OctahedronGeometry(3_200, 0),
+    new THREE.MeshBasicMaterial({ color: 0xe8f4ff, depthWrite: false }),
+  );
+  const halo = new THREE.Mesh(
+    new THREE.OctahedronGeometry(5_200, 0),
+    new THREE.MeshBasicMaterial({
+      color: 0x7eb8ff,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  core.renderOrder = 7;
+  halo.renderOrder = 6;
+  g.add(halo, core);
+  return g;
+}
+
 type Pin = {
   site: LaunchSite;
-  visual: THREE.Mesh;
-  glow: THREE.Mesh;
+  dot: THREE.Mesh;
+  ring: THREE.Mesh;
   hit: THREE.Mesh;
   label: THREE.Sprite;
   tex: THREE.CanvasTexture;
+  normal: THREE.Vector3;
 };
 
 export class WorldMap {
   readonly root = new THREE.Group();
   private readonly pins: Pin[] = [];
-  private readonly craftMark: THREE.Mesh;
-  private readonly craftGlow: THREE.Mesh;
+  private readonly craftMark: THREE.Group;
   private open = false;
   private selectedId = "";
 
   constructor() {
     this.root.name = "world-map";
     this.root.visible = false;
-    const hitMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     for (const site of LAUNCH_SITES) {
-      const visual = makeDot(0xf0c49a, 9_500);
-      const glow = makeDot(0xffd2a0, 22_000, true);
-      const hit = new THREE.Mesh(new THREE.SphereGeometry(110_000, 8, 6), hitMat);
+      const dot = makePadDot(0xb8cce0, DOT_R);
+      const ring = makeSelectRing();
+      const hit = new THREE.Mesh(new THREE.SphereGeometry(HIT_R, 10, 8), hitMat);
       const tex = labelTexture(shortName(site.name), false);
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-      label.scale.set(180_000, 34_000, 1);
+      const label = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false }),
+      );
+      label.scale.set(200_000, 38_000, 1);
       label.renderOrder = 8;
-      this.root.add(glow, visual, hit, label);
-      this.pins.push({ site, visual, glow, hit, label, tex });
+      this.root.add(ring, dot, hit, label);
+      this.pins.push({ site, dot, ring, hit, label, tex, normal: new THREE.Vector3() });
     }
-    this.craftMark = makeDot(0xffffff, 11_000);
-    this.craftGlow = makeDot(0x9ec8ff, 28_000, true);
-    this.root.add(this.craftGlow, this.craftMark);
+    this.craftMark = makeCraftMarker();
+    this.root.add(this.craftMark);
   }
 
   isOpen(): boolean {
@@ -89,28 +139,42 @@ export class WorldMap {
   update(focus: V3, craftPos: V3 | null, selectedId: string, camera?: THREE.Camera): void {
     if (!this.open) return;
     const p = { x: 0, y: 0, z: 0 };
+    const camUp = labelUp;
+    const camRight = labelRight;
+    if (camera) {
+      camUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
+      camRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+    } else {
+      camUp.set(0, 1, 0);
+      camRight.set(1, 0, 0);
+    }
+
     for (const pin of this.pins) {
-      surfacePoint(p, (pin.site.latDeg * Math.PI) / 180, (pin.site.lonDeg * Math.PI) / 180, 18_000);
+      surfacePoint(p, (pin.site.latDeg * Math.PI) / 180, (pin.site.lonDeg * Math.PI) / 180, PAD_LIFT);
+      pin.normal.set(p.x, p.y, p.z).normalize();
       const x = p.x - focus.x;
       const y = p.y - focus.y;
       const z = p.z - focus.z;
-      pin.visual.position.set(x, y, z);
-      pin.glow.position.set(x, y, z);
+      pin.dot.position.set(x, y, z);
       pin.hit.position.set(x, y, z);
+      pin.ring.position.set(x, y, z);
       pin.label.position.set(x, y, z);
-      if (camera) {
-        labelUp.setFromMatrixColumn(camera.matrixWorld, 1).normalize();
-        pin.label.position.addScaledVector(labelUp, 48_000);
-      } else {
-        pin.label.position.y += 48_000;
-      }
+      pin.label.position.addScaledVector(pin.normal, 32_000);
+      pin.label.position.addScaledVector(camUp, 22_000);
+      pin.label.position.addScaledVector(camRight, 8_000);
+
       const hot = pin.site.id === selectedId;
-      (pin.visual.material as THREE.MeshBasicMaterial).color.set(hot ? 0xffe0b0 : 0xd4c4a8);
-      (pin.glow.material as THREE.MeshBasicMaterial).color.set(hot ? 0xffc278 : 0x8ab4d8);
-      (pin.glow.material as THREE.MeshBasicMaterial).opacity = hot ? 0.7 : 0.28;
-      pin.visual.scale.setScalar(hot ? 1.35 : 1);
-      pin.label.visible = hot;
+      pin.ring.visible = hot;
+      if (hot) {
+        ringNormal.copy(pin.normal);
+        pin.ring.quaternion.setFromUnitVectors(ringZ, ringNormal);
+      }
+      (pin.dot.material as THREE.MeshBasicMaterial).color.set(hot ? 0xffe8c8 : 0xa8bdd8);
+      (pin.dot.material as THREE.MeshBasicMaterial).opacity = hot ? 1 : 0.88;
+      const sm = pin.label.material as THREE.SpriteMaterial;
+      sm.opacity = hot ? 1 : 0.82;
     }
+
     if (selectedId !== this.selectedId) {
       this.selectedId = selectedId;
       for (const pin of this.pins) {
@@ -121,14 +185,14 @@ export class WorldMap {
         (pin.label.material as THREE.SpriteMaterial).needsUpdate = true;
       }
     }
+
     if (craftPos) {
       this.craftMark.visible = true;
-      this.craftGlow.visible = true;
       this.craftMark.position.set(craftPos.x - focus.x, craftPos.y - focus.y, craftPos.z - focus.z);
-      this.craftGlow.position.copy(this.craftMark.position);
+      const pulse = 1 + Math.sin(performance.now() * 0.004) * 0.12;
+      this.craftMark.scale.setScalar(pulse);
     } else {
       this.craftMark.visible = false;
-      this.craftGlow.visible = false;
     }
   }
 
@@ -146,5 +210,8 @@ function shortName(name: string): string {
 }
 
 const labelUp = new THREE.Vector3();
+const labelRight = new THREE.Vector3();
+const ringZ = new THREE.Vector3(0, 0, 1);
+const ringNormal = new THREE.Vector3();
 
 export const WORLD_MAP_DISTANCE = EARTH_R * 2.35;

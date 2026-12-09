@@ -55,22 +55,24 @@ import {
 } from "./render/scenery";
 import { LaunchSite, LAUNCH_SITES, defaultSiteForVehicle, siteLatRad, siteLonRad } from "./sim/sites";
 import { MISSIONS, MissionId, missionById } from "./sim/missions";
-import { device, initDevice } from "./device";
+import { device, effectivePixelRatio, gfx, initDevice } from "./device";
+
+initDevice();
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: true,
+  antialias: gfx.tier === "desktop",
   logarithmicDepthBuffer: true,
-  powerPreference: "high-performance",
+  powerPreference: gfx.powerPreference,
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setPixelRatio(effectivePixelRatio());
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.22;
 renderer.setClearColor(0xa8d0f2, 1);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = gfx.shadows;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
@@ -143,6 +145,11 @@ let maxQ = 0;
 let maxQCalled = false;
 let finished = false;
 let clock = performance.now();
+let docHidden = document.visibilityState === "hidden";
+document.addEventListener("visibilitychange", () => {
+  docHidden = document.visibilityState === "hidden";
+  if (!docHidden) clock = performance.now();
+});
 let pathTimer = 0;
 const camDesired = new THREE.Vector3();
 const camLook = new THREE.Vector3();
@@ -397,6 +404,8 @@ function buildMissionPicker(): void {
 function writeSitePanel(): void {
   $("site-name").textContent = launchSite.name;
   $("site-blurb").textContent = launchSite.blurb;
+  const mapSel = document.getElementById("map-selected");
+  if (mapSel) mapSel.textContent = launchSite.name;
   document.querySelectorAll<HTMLButtonElement>("#site-list button").forEach((b) => {
     b.classList.toggle("active", b.dataset.id === launchSite.id);
   });
@@ -554,6 +563,7 @@ function stepDebris(dt: number, focus: V3): void {
 }
 
 function drawNavball(c: Craft): void {
+  if (device.showTouchUi) return;
   navCtx.clearRect(0, 0, 180, 180);
   navCtx.save();
   navCtx.beginPath();
@@ -662,6 +672,8 @@ function finish(title: string, copy: string): void {
 }
 
 function frame(now: number): void {
+  requestAnimationFrame(frame);
+  if (docHidden) return;
   const dt = Math.min(0.05, (now - clock) / 1000);
   clock = now;
   const kb = device.showKeyboardUi;
@@ -722,7 +734,8 @@ function frame(now: number): void {
         }
       }
       pathTimer += dt;
-      if (pathTimer > 0.3) {
+      const pathInterval = gfx.tier === "mobile" ? 0.55 : 0.3;
+      if (pathTimer > pathInterval) {
         pathTimer = 0;
         updatePath(craft, craft.pos);
       }
@@ -773,6 +786,7 @@ function frame(now: number): void {
   }
 
   const mapOpen = orbitMap?.isOpen() ?? false;
+  applyMapView(scenery, mapOpen);
   if (mapOpen) {
     scenery.earth.visible = true;
     scenery.clouds.visible = true;
@@ -781,11 +795,12 @@ function frame(now: number): void {
     scenery.pad.visible = false;
     scenery.patch.visible = false;
     scenery.site.visible = false;
+    (scenery.sky.material as THREE.ShaderMaterial).uniforms.uAlt.value = 340_000;
     fog.near = 28_000_000;
     fog.far = 90_000_000;
     fog.color.set(0x010308);
     renderer.setClearColor(0x010308, 1);
-    scenery.sun.intensity = Math.max(scenery.sun.intensity, 6.2);
+    scenery.sun.intensity = Math.max(scenery.sun.intensity, 7.8);
   } else {
     renderer.setClearColor(0xa8d0f2, 1);
   }
@@ -859,7 +874,6 @@ function frame(now: number): void {
   orbitMap?.draw(craft, launched);
 
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
 
 function toggleWorldMap(): void {
@@ -935,8 +949,9 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
-    if (mode === "flight" && orbitMap?.isOpen()) {
+    if (orbitMap?.isOpen()) {
       orbitMap.setOpen(false);
+      worldMap?.setOpen(false);
       e.preventDefault();
       return;
     }
@@ -1030,12 +1045,21 @@ canvas.addEventListener(
 window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  renderer.setPixelRatio(effectivePixelRatio());
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
 $("enter").onclick = () => {
   sound.resume();
   goHangar();
+};
+$("credits-open").onclick = () => {
+  hide("title");
+  show("credits");
+};
+$("credits-close").onclick = () => {
+  hide("credits");
+  show("title");
 };
 $("launch").onclick = () => {
   sound.resume();
@@ -1192,6 +1216,7 @@ function wireTouchUi(): void {
   $("pause-chip").onclick = () => {
     if (orbitMap?.isOpen()) {
       orbitMap.setOpen(false);
+      worldMap.setOpen(false);
       return;
     }
     setPaused(!paused);
@@ -1199,12 +1224,11 @@ function wireTouchUi(): void {
 }
 
 async function boot(): Promise<void> {
-  initDevice();
-  const earthMap = await loadEarthTexture();
-  scenery = buildScenery(earthMap);
+  const earthMap = await loadEarthTexture(gfx.earthAnisotropy);
+  scenery = buildScenery(earthMap, gfx);
   scene.add(scenery.sky, scenery.earth, scenery.clouds, scenery.atmo, scenery.karman, scenery.patch, scenery.site, scenery.pad);
   scene.add(scenery.sun, scenery.sun.target, scenery.fill, scenery.bounce);
-  particles = new ExhaustParticles(scene);
+  particles = new ExhaustParticles(scene, gfx.particleMax, gfx.particleRate);
   orbitMap = new OrbitMap(
     document.querySelector<HTMLCanvasElement>("#orbit-map")!,
     document.getElementById("map-wrap") ?? undefined,
@@ -1212,6 +1236,7 @@ async function boot(): Promise<void> {
   worldMap = new WorldMap();
   scene.add(worldMap.root);
   launchSite = defaultSiteForVehicle(spec.id);
+  buildTitleCredits();
   buildHangar();
   buildParts();
   wireTouchUi();

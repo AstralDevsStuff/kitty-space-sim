@@ -113,19 +113,13 @@ aside {
 }
 #toast.show { opacity: 1; }
 
-.hangar-credits {
-  position: absolute;
-  left: 1.2rem;
-  right: 1.2rem;
-  bottom: 0.45rem;
-  max-width: none;
-  font-size: 0.7rem;
-  line-height: 1.4;
-  pointer-events: auto;
-  text-align: center;
-}
-#help .credits-list { margin: 0.25rem 0 0.75rem; padding-left: 1.1rem; max-width: none; }
-#help .credits-list li { margin: 0.2rem 0; }
+.title-actions { margin-top: 0.5rem; flex-wrap: wrap; align-items: center; }
+.title-actions .primary { margin: 0; }
+#credits { display: flex; align-items: center; justify-content: center; background: rgba(5, 6, 10, 0.55); pointer-events: none; }
+#credits .card { pointer-events: auto; }
+.credits-card { width: min(480px, 92vw); max-height: min(82vh, 540px); overflow: auto; }
+.credits-list { margin: 0.35rem 0 0.75rem; padding-left: 1.1rem; max-width: none; color: #d5cfc4; }
+.credits-list li { margin: 0.45rem 0; line-height: 1.45; }
 
 .site-panel { top: auto; bottom: 1.4rem; left: 50%; transform: translateX(-50%); width: min(420px, 92vw); max-height: 11rem; }
 .site-title { font-family: "Barlow Condensed", sans-serif; font-size: 1.4rem; margin: 0 0 0.25rem; }
@@ -155,9 +149,20 @@ aside {
 #map-wrap {
   position: fixed; inset: 0; z-index: 8;
   display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start;
-  background: linear-gradient(90deg, rgba(4, 8, 16, 0.28) 0 11rem, transparent 18rem);
+  background:
+    radial-gradient(ellipse 120% 90% at 50% 45%, transparent 42%, rgba(2, 4, 10, 0.72) 100%),
+    linear-gradient(180deg, rgba(2, 5, 12, 0.35) 0%, transparent 28%, transparent 72%, rgba(2, 4, 10, 0.55) 100%);
   pointer-events: none;
 }
+.map-site-name {
+  font-family: "Barlow Condensed", sans-serif;
+  font-size: 1.35rem;
+  margin: 0.15rem 0 0.45rem;
+  color: #f0e8dc;
+}
+.map-legend-keys { margin-top: 0.55rem; }
+.map-key { color: #a8bdd8; font-size: 0.95em; }
+.map-key.craft { color: #b8dcff; }
 #map-wrap button, #map-wrap aside, #map-wrap .map-hint { pointer-events: auto; }
 #map-legend {
   margin: 5.2rem 0 0 1.1rem;
@@ -259,32 +264,51 @@ aside {
 }
 #warp-label { min-width: 2.5rem; text-align: center; font-size: 0.85rem; color: #b7b0a4; }
 
-@media (min-width: 821px) and (hover: hover) {
-  .pc-stage {
-    display: block;
-    right: 1.3rem;
-    bottom: 13.2rem;
-    min-width: 96px;
-  }
-  .pc-hint {
-    display: block;
-    position: fixed;
-    left: 50%;
-    bottom: 0.55rem;
-    transform: translateX(-50%);
-    margin: 0;
-    font-size: 0.78rem;
-    letter-spacing: 0.06em;
-    color: #b7b0a4;
-    text-shadow: 0 2px 10px #000;
-    pointer-events: none;
-    z-index: 3;
-  }
+body.desktop .pc-stage {
+  display: block;
+  right: 1.3rem;
+  bottom: 13.2rem;
+  min-width: 96px;
+}
+body.desktop .pc-hint {
+  display: block;
+  position: fixed;
+  left: 50%;
+  bottom: 0.55rem;
+  transform: translateX(-50%);
+  margin: 0;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  color: #b7b0a4;
+  text-shadow: 0 2px 10px #000;
+  pointer-events: none;
+  z-index: 3;
+}
+body.mobile .pc-stage,
+body.mobile .pc-hint {
+  display: none !important;
 }
 
-@media (max-width: 820px), (hover: none) and (pointer: coarse) {
+body.mobile .touch-controls {
+  display: block;
+}
+
+body.mobile.tablet .hud-tr {
+  width: min(32vw, 11.5rem);
+}
+body.mobile.tablet .hud-actions {
+  max-width: min(48vw, 24rem);
+}
+body.mobile.tablet.landscape .stick-wrap {
+  left: max(4.2rem, calc(env(safe-area-inset-left) + 3.6rem));
+  bottom: max(0.85rem, env(safe-area-inset-bottom));
+}
+body.mobile.tablet.landscape .hud-bl {
+  bottom: max(0.85rem, env(safe-area-inset-bottom));
+}
+
+body.mobile {
   .kb-hint, .desktop-only { display: none !important; }
-  .touch-controls { display: block; }
 
   #title {
     padding: max(5vh, env(safe-area-inset-top)) 6vw max(6vh, env(safe-area-inset-bottom));
@@ -423,11 +447,44 @@ aside {
   #orbit-map { width: min(94vw, 70vh); height: min(94vw, 70vh); }
 }
 
+body.mobile.landscape .hud-tl #phase {
+  font-size: 1.05rem;
+}
+body.mobile.landscape .throttle-v {
+  height: min(148px, 40vh);
+}
+body.mobile.landscape .hud-tr {
+  width: min(36vw, 10.5rem);
+}
+body.mobile.landscape .stick {
+  width: 96px;
+  height: 96px;
+}
+body.mobile.landscape .stick i {
+  width: 36px;
+  height: 36px;
+  left: 30px;
+  top: 30px;
+}
+body.mobile.landscape .stage-btn {
+  min-height: 54px;
+  min-width: 84px;
+}
+body.mobile.landscape .hud-actions {
+  max-width: min(52vw, 22rem);
+}
+body.mobile.landscape #vehicle-list,
+body.mobile.landscape #part-list {
+  max-height: 18vh;
+  bottom: max(7.2rem, calc(env(safe-area-inset-bottom) + 6.4rem));
+}
+
 @media (orientation: landscape) and (max-height: 520px) {
-  .hud-tl #phase { font-size: 1.05rem; }
-  .throttle-v { height: min(132px, 48vh); }
-  .hud-tr { width: min(38vw, 11rem); }
-  .stick { width: 92px; height: 92px; }
-  .stage-btn { min-height: 52px; min-width: 80px; }
-  #vehicle-list, #part-list { max-height: 18vh; bottom: max(7.2rem, calc(env(safe-area-inset-bottom) + 6.4rem)); }
+  body.mobile .hud-tl #phase { font-size: 1rem; }
+  body.mobile .throttle-v { height: min(128px, 46vh); }
+  body.mobile .hud-tr { width: min(34vw, 10rem); font-size: 0.72rem; }
+  body.mobile .stick { width: 88px; height: 88px; }
+  body.mobile .stage-btn { min-height: 48px; min-width: 76px; font-size: 0.95rem; }
+  body.mobile #vehicle-list,
+  body.mobile #part-list { max-height: 16vh; bottom: max(6.8rem, calc(env(safe-area-inset-bottom) + 6rem)); }
 }

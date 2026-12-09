@@ -1,6 +1,6 @@
 # Third-party notices — Kitty Space Simulator (aether)
 
-3D vehicle models used in-game. Attribution and license terms are also shown in the hangar footer and under **Help → 3D model credits**.
+3D vehicle models used in-game. Attribution and license terms are on the **main menu → Credits** tab (`creator — rocket · license`).
 
 | Vehicle   | Creator          | License            | Notes |
 |-----------|------------------|--------------------|-------|

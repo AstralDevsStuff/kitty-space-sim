@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import type { GfxSettings } from "../device";
+import { gfx as activeGfx } from "../device";
 import { PadStyle, siteLatRad, siteLonRad, LaunchSite, DEFAULT_SITE } from "../sim/sites";
 import { EARTH_R, KARMAN, V3, latLonOf, len3, surfacePoint } from "../sim/math";
 import { buildPadConvoy, buildPadLights, setPadLightsIntensity } from "./padExtras";
@@ -149,20 +151,22 @@ export function makeEarthTexture(): THREE.CanvasTexture {
 
 const EARTH_TEXTURE_URL = "/textures/earth.jpg";
 
-function configureEarthTexture(tex: THREE.Texture): THREE.Texture {
+function configureEarthTexture(tex: THREE.Texture, anisotropy = 16): THREE.Texture {
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 16;
+  tex.anisotropy = anisotropy;
   tex.wrapS = THREE.RepeatWrapping;
   return tex;
 }
 
 /** Prefer `public/textures/earth.jpg`; procedural map only if the file cannot be loaded. */
-export async function loadEarthTexture(): Promise<THREE.Texture> {
+export async function loadEarthTexture(anisotropy = activeGfx.earthAnisotropy): Promise<THREE.Texture> {
   const loader = new THREE.TextureLoader();
   try {
-    return configureEarthTexture(await loader.loadAsync(EARTH_TEXTURE_URL));
+    return configureEarthTexture(await loader.loadAsync(EARTH_TEXTURE_URL), anisotropy);
   } catch {
-    return makeEarthTexture();
+    const t = makeEarthTexture();
+    t.anisotropy = Math.min(anisotropy, 8);
+    return t;
   }
 }
 
@@ -223,6 +227,7 @@ const groundVert = /* glsl */ `
 const groundFrag = /* glsl */ `
   uniform sampler2D uMap;
   uniform vec3 uSun;
+  uniform float uSpaceGlow;
   varying vec3 vNormal;
   varying vec3 vWorld;
   #include <common>
@@ -246,9 +251,9 @@ const groundFrag = /* glsl */ `
     float spec = pow(max(dot(reflect(-normalize(uSun), n), viewDir), 0.0), 90.0);
     col += vec3(0.9, 0.95, 1.0) * spec * ocean * ndl * 0.85;
     float fres = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-    col += vec3(0.45, 0.7, 1.0) * fres * 0.18;
+    col += vec3(0.45, 0.7, 1.0) * fres * (0.18 + uSpaceGlow * 0.22);
     float cities = step(0.993, hash(floor(uv * vec2(900.0, 450.0)))) * (1.0 - ocean);
-    col += vec3(1.0, 0.72, 0.38) * cities * (1.0 - smoothstep(0.0, 0.18, ndl)) * 0.85;
+    col += vec3(1.0, 0.72, 0.38) * cities * (1.0 - smoothstep(0.0, 0.22, ndl)) * (0.85 + uSpaceGlow * 0.35);
     gl_FragColor = vec4(col, 1.0);
     #include <logdepthbuf_fragment>
   }
@@ -259,6 +264,7 @@ function groundMaterial(map: THREE.Texture): THREE.ShaderMaterial {
     uniforms: {
       uMap: { value: map },
       uSun: { value: sunDir.clone() },
+      uSpaceGlow: { value: 0 },
     },
     vertexShader: groundVert,
     fragmentShader: groundFrag,
@@ -282,26 +288,33 @@ export type Scenery = {
   time: { value: number };
 };
 
-export function buildScenery(earthMap: THREE.Texture): Scenery {
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(80_000, 48, 32), skyMaterial());
+export function buildScenery(earthMap: THREE.Texture, gfx: GfxSettings = activeGfx): Scenery {
+  const [skyW, skyH] = gfx.skySegments;
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(80_000, skyW, skyH), skyMaterial());
   sky.frustumCulled = false;
   sky.renderOrder = -10;
   sky.material.fog = false;
 
-  const earthGeo = new THREE.SphereGeometry(EARTH_R, 160, 80);
+  const [ew, eh] = gfx.earthSegments;
+  const earthGeo = new THREE.SphereGeometry(EARTH_R, ew, eh);
   const earth = new THREE.Mesh(earthGeo, groundMaterial(earthMap));
   earth.renderOrder = 0;
 
-  const clouds = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R + 7_000, 96, 48), cloudMaterial());
+  const [cw, ch] = gfx.cloudSegments;
+  const clouds = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R + 7_000, cw, ch), cloudMaterial());
   clouds.renderOrder = 1;
 
-  const atmo = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.028, 96, 48), atmoMaterial());
+  const [aw, ah] = gfx.atmoSegments;
+  const atmo = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R * 1.028, aw, ah), atmoMaterial());
   atmo.renderOrder = 2;
 
-  const karman = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R + KARMAN, 64, 32), karmanMaterial());
+  const [kw, kh] = gfx.karmanSegments;
+  const karman = new THREE.Mesh(new THREE.SphereGeometry(EARTH_R + KARMAN, kw, kh), karmanMaterial());
   karman.renderOrder = 3;
 
-  const patch = makePatch(earthMap);
+  const patch = makePatch(earthMap, gfx.patchGrid);
+  patch.visible = gfx.patchEnabled;
+  patch.userData.patchEnabled = gfx.patchEnabled;
   const site = makeSite(launchLat, launchLon, DEFAULT_SITE.padStyle);
   const th = towerHeight(DEFAULT_SITE.padStyle);
   const pad = makePad(DEFAULT_SITE.padStyle, th);
@@ -312,8 +325,8 @@ export function buildScenery(earthMap: THREE.Texture): Scenery {
 
   const sun = new THREE.DirectionalLight(0xfff1dc, 7.4);
   sun.position.copy(sunDir).multiplyScalar(400);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.castShadow = gfx.shadows;
+  sun.shadow.mapSize.set(gfx.shadowMapSize, gfx.shadowMapSize);
   sun.shadow.camera.near = 4;
   sun.shadow.camera.far = 900;
   sun.shadow.camera.left = -220;
@@ -364,8 +377,8 @@ export function syncPadDress(scenery: Scenery, dress: boolean): void {
   scenery.pad.add(scenery.convoy);
 }
 
-function makePatch(map: THREE.Texture): THREE.Mesh {
-  const n = 80;
+function makePatch(map: THREE.Texture, grid = 80): THREE.Mesh {
+  const n = Math.max(2, grid);
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(n * n * 3);
   const nrm = new Float32Array(n * n * 3);
@@ -645,7 +658,7 @@ function atmoMaterial(): THREE.ShaderMaterial {
     depthWrite: false,
     side: THREE.BackSide,
     blending: THREE.AdditiveBlending,
-    uniforms: { uSun: { value: sunDir.clone() } },
+    uniforms: { uSun: { value: sunDir.clone() }, uLimbBoost: { value: 1 } },
     vertexShader: /* glsl */ `
       varying vec3 vNormal;
       varying vec3 vWorld;
@@ -661,20 +674,37 @@ function atmoMaterial(): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uSun;
+      uniform float uLimbBoost;
       varying vec3 vNormal;
       varying vec3 vWorld;
       #include <logdepthbuf_pars_fragment>
       void main() {
         vec3 n = normalize(vNormal);
         vec3 viewDir = normalize(cameraPosition - vWorld);
-        float fres = pow(1.0 - abs(dot(n, viewDir)), 2.6);
-        float sun = pow(max(dot(n, normalize(uSun)), 0.0), 2.0);
-        vec3 col = mix(vec3(0.25, 0.5, 1.0), vec3(1.0, 0.72, 0.4), sun);
-        gl_FragColor = vec4(col, fres * 0.85);
+        float fres = pow(1.0 - abs(dot(n, viewDir)), 2.8);
+        float limb = pow(1.0 - abs(dot(n, viewDir)), 4.5);
+        float sunDot = max(dot(n, normalize(uSun)), 0.0);
+        float sun = pow(sunDot, 1.6);
+        vec3 day = mix(vec3(0.14, 0.38, 0.82), vec3(0.55, 0.82, 1.0), sunDot);
+        vec3 twi = mix(vec3(0.28, 0.12, 0.06), vec3(1.0, 0.62, 0.32), sun);
+        vec3 col = mix(day, twi, smoothstep(0.02, 0.45, sunDot) * 0.65);
+        float alpha = (fres * 0.78 + limb * 0.42) * uLimbBoost;
+        gl_FragColor = vec4(col, alpha);
         #include <logdepthbuf_fragment>
       }
     `,
   });
+}
+
+/** Space-globe view: stronger limb, dim fill, starfield altitude. */
+export function applyMapView(scenery: Scenery, active: boolean): void {
+  const atmoMat = scenery.atmo.material as THREE.ShaderMaterial;
+  atmoMat.uniforms.uLimbBoost.value = active ? 1.65 : 1;
+  scenery.atmo.scale.setScalar(active ? 1.05 : 1);
+  scenery.fill.intensity = active ? 0.28 : 2.05;
+  scenery.bounce.intensity = active ? 0.15 : 1.15;
+  const earthMat = scenery.earth.material as THREE.ShaderMaterial;
+  earthMat.uniforms.uSpaceGlow.value = active ? 1 : 0;
 }
 
 function karmanMaterial(): THREE.ShaderMaterial {
@@ -792,7 +822,9 @@ export function updateScenery(scenery: Scenery, focus: V3, alt: number, dt: numb
   scenery.clouds.visible = alt > 22_000;
   scenery.atmo.visible = alt > 28_000;
   scenery.karman.visible = alt > 70_000;
-  scenery.patch.visible = alt > 2_400 && alt < 160_000;
+  const patchOn =
+    scenery.patch.userData.patchEnabled === true && alt > 2_400 && alt < 160_000;
+  scenery.patch.visible = patchOn;
   scenery.site.visible = alt > 1_800 && alt < 70_000;
 
   scratch.set(-focus.x, -focus.y, -focus.z);
@@ -814,7 +846,7 @@ export function updateScenery(scenery: Scenery, focus: V3, alt: number, dt: numb
   scenery.pad.quaternion.setFromRotationMatrix(basis);
   scenery.site.quaternion.identity();
 
-  if (scenery.patch.visible) {
+  if (scenery.patch.visible && (scenery.patch.userData.grid as number) >= 8) {
     const n = scenery.patch.userData.grid as number;
     const radius = Math.min(1_400_000, Math.max(12_000, Math.sqrt(2 * EARTH_R * Math.max(alt, 30)) * 1.25));
     const pos = scenery.patch.geometry.attributes.position as THREE.BufferAttribute;
