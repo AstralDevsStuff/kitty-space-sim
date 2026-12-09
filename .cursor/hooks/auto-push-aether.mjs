@@ -400,7 +400,7 @@ function main() {
       log("superseded by a later worker — skip");
       reply({});
     }
-  } else {
+  } else if (!DRY_RUN) {
     writePing();
     try {
       const stamp = fs.statSync(STAMP_PATH);
