@@ -144,10 +144,10 @@ function git(args, opts = {}) {
     GIT_TERMINAL_PROMPT: "0",
     GIT_ASKPASS: process.platform === "win32" ? "" : "true",
     GCM_INTERACTIVE: "Never",
-    GIT_DEBUG_GETTEXT: "0",
+    GIT_PAGER: "cat",
     ...(opts.env || {}),
   };
-  const r = spawnSync("git", args, {
+  const r = spawnSync("git", ["-c", "core.quotepath=false", ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     windowsHide: true,
@@ -156,11 +156,6 @@ function git(args, opts = {}) {
     env,
   });
   return r;
-}
-
-function gitOk(args, opts = {}) {
-  const r = git(args, opts);
-  return r.status === 0;
 }
 
 function readStdin() {
@@ -351,9 +346,11 @@ function isAuthFailure(text) {
     t.includes("could not read username") ||
     t.includes("terminal prompts disabled") ||
     t.includes("could not prompt") ||
-    t.includes("permission denied") ||
-    t.includes("401") ||
-    t.includes("403") ||
+    t.includes("permission denied (publickey)") ||
+    t.includes("authentication required") ||
+    t.includes("http 401") ||
+    t.includes("http 403") ||
+    t.includes("403 forbidden") ||
     (t.includes("credentials") && t.includes("fail"))
   );
 }
@@ -528,14 +525,29 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (err) {
-  log(`fatal: ${err && err.stack ? err.stack : err}`);
+function isDirectRun() {
+  const entry = process.argv[1];
+  if (!entry) return false;
   try {
-    process.stdout.write("{}\n");
+    return (
+      path.normalize(fileURLToPath(import.meta.url)) ===
+      path.normalize(path.resolve(entry))
+    );
   } catch {
-    /* ignore */
+    return false;
   }
-  process.exit(0);
+}
+
+if (isDirectRun()) {
+  try {
+    main();
+  } catch (err) {
+    log(`fatal: ${err && err.stack ? err.stack : err}`);
+    try {
+      process.stdout.write("{}\n");
+    } catch {
+      /* ignore */
+    }
+    process.exit(0);
+  }
 }
