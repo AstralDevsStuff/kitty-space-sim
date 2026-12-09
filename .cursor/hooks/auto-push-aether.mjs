@@ -392,7 +392,7 @@ function main() {
     reply({});
   }
 
-  if (event === "subagentStop") {
+  if (event === "subagentStop" && !DRY_RUN) {
     const token = writePing();
     log(`subagent debounce ${DEBOUNCE_MS}ms (${dirtyBefore.length} files)`);
     sleep(DEBOUNCE_MS);
@@ -400,7 +400,7 @@ function main() {
       log("superseded by a later worker — skip");
       reply({});
     }
-  } else if (!DRY_RUN) {
+  } else if (event !== "subagentStop" && !DRY_RUN) {
     writePing();
     try {
       const stamp = fs.statSync(STAMP_PATH);
