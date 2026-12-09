@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1a2838" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Kitty Space" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <title>Kitty Space Simulator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="map-wrap" class="hidden">
+      <canvas id="orbit-map" class="hidden" width="800" height="800"></canvas>
+      <button type="button" id="map-close">Close map</button>
+      <aside id="map-legend">
+        <p class="eyebrow">Orbital chart</p>
+        <p id="map-selected" class="map-site-name">Launch site</p>
+        <p class="fine">Drag to spin the globe · click a pad dot · <b>M</b> or Close to exit</p>
+        <p class="fine map-legend-keys"><span class="map-key">○</span> pad · <span class="map-key craft">◆</span> your vehicle in flight</p>
+      </aside>
+      <p class="map-hint">Drag to spin Earth · click a pad · M / Close to leave</p>
+    </div>
+    <div id="banner" class="hidden">
+      <p class="eyebrow">100 km</p>
+      <h2>The Kármán line</h2>
+      <p>You have left the air behind.</p>
+    </div>
+    <div id="toast"></div>
+
+    <section id="title" class="screen">
+      <div class="title-block">
+        <p class="eyebrow">True-scale Earth</p>
+        <h1>Kitty Space Simulator</h1>
+        <p class="lede">KSC, Starbase, and a true-scale Earth. Fly it yourself — stick on the phone, WASD on the desk.</p>
+        <div class="title-actions row">
+          <button id="enter" class="primary">Enter the hangar</button>
+          <button type="button" id="credits-open">Credits</button>
+        </div>
+        <p class="fine kb-hint">WASD steer · Shift/Ctrl throttle · Space stage · drag to look · World map for every pad</p>
+      </div>
+    </section>
+
+    <section id="credits" class="screen hidden">
+      <div class="card credits-card">
+        <p class="eyebrow">3D models</p>
+        <ul id="title-credits" class="credits-list"></ul>
+        <p class="fine">Saturn V (CC BY-ND) and Ares V (Sketchfab Standard) use original materials with in-game lighting only. Full legal notices: <code>aether/THIRD_PARTY_NOTICES.md</code>.</p>
+        <button type="button" id="credits-close">Back</button>
+      </div>
+    </section>
+
+    <section id="hangar" class="screen hidden">
+      <header class="top">
+        <div>
+          <p class="eyebrow">Hangar</p>
+          <h2 id="vehicle-name">Falcon 9</h2>
+        </div>
+        <div class="row">
+          <button type="button" id="world-btn">World</button>
+          <button id="to-builder">Build</button>
+          <button id="launch" class="primary">Launch</button>
+        </div>
+      </header>
+      <aside id="vehicle-list"></aside>
+      <aside id="vehicle-detail" class="detail"></aside>
+      <aside id="site-panel" class="detail site-panel">
+        <p class="eyebrow">Launch site</p>
+        <p id="site-name" class="site-title">Kennedy LC-39A</p>
+        <p id="site-blurb" class="fine"></p>
+        <div id="site-list"></div>
+        <p class="eyebrow mission-head">Mission</p>
+        <div id="mission-list" class="mission-list"></div>
+        <p id="mission-blurb" class="fine"></p>
+      </aside>
+    </section>
+
+    <section id="builder" class="screen hidden">
+      <header class="top">
+        <div>
+          <p class="eyebrow">Stack</p>
+          <h2>Custom vehicle</h2>
+        </div>
+        <div class="row">
+          <button id="builder-back">Back</button>
+          <button id="builder-fly" class="primary">Fly this</button>
+        </div>
+      </header>
+      <aside id="part-list"></aside>
+      <aside id="stack-panel" class="detail"></aside>
+    </section>
+
+    <section id="hud" class="hidden">
+      <div class="hud-tl">
+        <p id="phase">Pad</p>
+        <p id="callout"></p>
+        <div class="hud-actions">
+          <button type="button" id="map-open" class="hud-chip">Map</button>
+          <button type="button" id="pause-chip" class="hud-chip">Menu</button>
+          <button type="button" class="hud-chip desktop-only" data-act="path" title="3D trajectory (off by default)">Path</button>
+          <button type="button" class="hud-chip" data-act="warp-down" title="Slow time">−</button>
+          <span id="warp-label" class="warp-readout">×1</span>
+          <button type="button" class="hud-chip" data-act="warp-up" title="Faster">+</button>
+          <button type="button" id="sas-chip" class="hud-chip" data-act="sas">SAS</button>
+        </div>
+      </div>
+      <div class="hud-tr">
+        <div><span>Alt</span><strong id="alt">0 m</strong></div>
+        <div><span>Speed</span><strong id="spd">0 m/s</strong></div>
+        <div><span>Apo</span><strong id="apo">—</strong></div>
+        <div><span>Peri</span><strong id="peri">—</strong></div>
+        <div class="desktop-only"><span>Q</span><strong id="qdyn">0 Pa</strong></div>
+        <div class="desktop-only"><span>TWR</span><strong id="twr">0.00</strong></div>
+        <div><span>Heat</span><strong id="heat">nominal</strong></div>
+      </div>
+      <div class="hud-bl">
+        <div id="throttle-v" class="throttle-v" role="slider" aria-label="Throttle">
+          <i id="throttle-fill-v"></i>
+        </div>
+        <p id="throttle-label">Throttle 0%</p>
+        <div id="fuels"></div>
+      </div>
+      <div class="hud-br">
+        <canvas id="navball" width="180" height="180"></canvas>
+        <p id="guide-label">Manual</p>
+        <p id="sas-label">SAS off</p>
+      </div>
+      <div id="touch-controls" class="touch-controls">
+        <p class="touch-label steer-label">Steer</p>
+        <div class="stick-wrap">
+          <div id="stick" class="stick"><i></i></div>
+        </div>
+        <button type="button" id="stage-btn" class="stage-btn">STAGE</button>
+      </div>
+      <button type="button" id="stage-pc" class="stage-btn pc-stage">STAGE</button>
+      <p id="pc-hint" class="pc-hint">WASD steer · Shift throttle up · Ctrl down · Space stage · drag look</p>
+    </section>
+
+    <section id="pause" class="screen hidden">
+      <div class="card">
+        <p class="eyebrow">Hold</p>
+        <h2>Paused</h2>
+        <button id="resume" class="primary">Resume</button>
+        <button id="abort">Return to hangar</button>
+      </div>
+    </section>
+
+    <section id="end" class="screen hidden">
+      <div class="card">
+        <p class="eyebrow" id="end-kicker">Flight</p>
+        <h2 id="end-title">Orbit</h2>
+        <p id="end-copy"></p>
+        <button id="end-hangar" class="primary">Hangar</button>
+      </div>
+    </section>
+
+    <div id="help" class="hidden">
+      <div class="card">
+        <p class="eyebrow">Controls</p>
+        <ul>
+          <li><b>Shift / Ctrl</b> throttle up and down (manual modes), <b>Z</b> full, <b>X</b> cut</li>
+          <li><b>W S</b> pitch, <b>A D</b> yaw, <b>Q E</b> roll — hold on mobile</li>
+          <li><b>Space</b> or <b>STAGE</b> — stage separation</li>
+          <li><b>F</b> drop fairing · <b>G</b> cycle guidance · <b>T</b> SAS</li>
+          <li><b>World / Map / M</b> — 3D Earth with every pad. Click a marker. Close or M to leave</li>
+          <li><b>L</b> or <b>Path</b> — optional orange 3D trajectory (off by default)</li>
+          <li><b>[ ]</b> or ± Warp · <b>Esc</b> pause · drag the sky to look around · scroll to zoom</li>
+          <li>Hangar missions: <b>Pad dress rehearsal</b>, <b>Kármán hop</b>, <b>Orbit attempt</b></li>
+          <li><b>iPhone:</b> <code>npm run build</code> then <code>npm run preview</code> (or HTTPS host) → Safari → Share → <b>Add to Home Screen</b></li>
+        </ul>
+        <p class="fine">Spaceflight Simulator’s Cosmic Ocean (Prism) is not bundled — that recording is theirs, and I will not rip it from YouTube. If you own a copy, pick the file below and it loops in flight.</p>
+        <label class="file">
+          Play a track you own
+          <input id="music-file" type="file" accept="audio/*" />
+        </label>
+      </div>
+    </div>
+
+    <button id="music-btn" class="ghost" title="Music">Music</button>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

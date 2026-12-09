@@ -1,0 +1,23 @@
+node_modules/
+dist/
+dist-electron/
+release/
+resources/ffmpeg/
+resources/realesrgan/
+*.log
+.DS_Store
+
+# Unreal
+kitty-space-unreal/Saved/
+kitty-space-unreal/Intermediate/
+kitty-space-unreal/DerivedDataCache/
+kitty-space-unreal/Binaries/
+kitty-space-unreal/.vs/
+*.sln
+*.VC.db
+
+# Vercel / env
+.vercel/
+.env
+.env.*
+!.env.example
