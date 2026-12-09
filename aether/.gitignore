@@ -5,3 +5,23 @@ dist
 
 .vercel
 .env*
+
+# Capacitor / Android (keep android/ project; ignore machine + build junk)
+android/app/build/
+android/.gradle/
+android/local.properties
+android/captures/
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/app/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Licensed local audio (Steam OST) — do not ship / commit
+public/audio/*.mp3
+public/audio/*.ogg
+public/audio/*.m4a
+public/audio/*.wav

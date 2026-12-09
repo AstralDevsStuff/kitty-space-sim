@@ -270,14 +270,22 @@ function substep(c: Craft, dt: number, stick: Stick): number[] {
     c.ang.z -= c.ang.z * damp * dt;
   }
 
-  const authority = 2.2;
-  c.ang.x += stick.pitch * authority * dt;
-  c.ang.z += stick.yaw * authority * dt;
-  c.ang.y += stick.roll * authority * dt;
+  // SFS-like: SAS is rate-command (stick = target rate). Off = torque, rocket can tumble.
+  const maxRate = 1.45;
   if (stick.sas) {
-    c.ang.x += -c.ang.x * 4.2 * dt;
-    c.ang.y += -c.ang.y * 4.2 * dt;
-    c.ang.z += -c.ang.z * 4.2 * dt;
+    const k = 11;
+    c.ang.x += (stick.pitch * maxRate - c.ang.x) * k * dt;
+    c.ang.z += (stick.yaw * maxRate - c.ang.z) * k * dt;
+    c.ang.y += (stick.roll * maxRate - c.ang.y) * k * dt;
+  } else {
+    const torque = 3.8;
+    c.ang.x += stick.pitch * torque * dt;
+    c.ang.z += stick.yaw * torque * dt;
+    c.ang.y += stick.roll * torque * dt;
+    const vac = 0.18;
+    c.ang.x -= c.ang.x * vac * dt;
+    c.ang.y -= c.ang.y * vac * dt;
+    c.ang.z -= c.ang.z * vac * dt;
   }
 
   mad3(c.vel, c.vel, acc, dt);
@@ -305,13 +313,16 @@ function substep(c: Craft, dt: number, stick: Stick): number[] {
     c.heat = 9;
   }
 
-  if ((c.twr < 1.08 && altNow < 14 && vr < 5) || (altNow < 1.2 && c.twr < 1.15 && vr < 10)) {
+  // Bolted to the pad until TWR > 1. Do not slide/hop from a 10% throttle twitch.
+  if (altNow < 18 && c.twr < 1.02 && vr < 12) {
     const ll = latLonOf(c.pos);
     surfacePoint(c.pos, ll.lat, ll.lon, 3);
     set3(c.vel, 0, 0, 0);
-    c.ang.x *= 0.15;
-    c.ang.y *= 0.15;
-    c.ang.z *= 0.15;
+    if (c.twr < 0.88) {
+      c.ang.x *= 0.12;
+      c.ang.y *= 0.12;
+      c.ang.z *= 0.12;
+    }
   }
   return released;
 }

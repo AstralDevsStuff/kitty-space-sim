@@ -1,3 +1,15 @@
+const MENU_VOLUME = 0.3;
+const BED_VOLUME = 0.3;
+const TITLE_SRCS = [
+  "/audio/title.ogg",
+  "/audio/title.mp3",
+  "/audio/once-upon-a-time.mp3",
+  "/audio/respite.mp3",
+] as const;
+const SHOP_SRC = "/audio/shop.mp3";
+const SNOWDIN_SRC = "/audio/snowdin.mp3";
+const ONCE_SRC = "/audio/once-upon-a-time.mp3";
+
 export class Sound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -11,13 +23,29 @@ export class Sound {
   private lastThrottle = 0;
   private maxQPlayed = false;
 
+  private bed: HTMLAudioElement | null = null;
+  private shop: HTMLAudioElement | null = null;
+  private snowdin: HTMLAudioElement | null = null;
+  private onceUpon: HTMLAudioElement | null = null;
+  private bedEnabled = false;
+  private shopWanted = false;
+  private custom = false;
+  private titleStarted = false;
+  private unlock: (() => void) | null = null;
+  private visHandler: (() => void) | null = null;
+
   resume(): void {
-    if (!this.ctx) this.build();
-    void this.ctx?.resume();
+    try {
+      if (!this.ctx) this.build();
+      void this.ctx?.resume().catch(() => {});
+    } catch {
+      /* Safari blocks AudioContext until a gesture; armUnlock retries. */
+    }
   }
 
   private build(): void {
-    const ctx = new AudioContext();
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctx();
     this.ctx = ctx;
     const master = ctx.createGain();
     master.gain.value = 0.82;
@@ -154,6 +182,8 @@ export class Sound {
       const open = 360 + thin * 1800;
       this.musicFilter.frequency.setTargetAtTime(open, now, 0.5);
       this.musicGain.gain.setTargetAtTime(audible ? 0.18 : 0, now, 0.4);
+    } else if (this.bedEnabled && this.bed && !this.shopWanted && !this.custom) {
+      this.bed.volume = audible ? 0.12 : BED_VOLUME;
     }
   }
 
@@ -164,11 +194,15 @@ export class Sound {
   }
 
   async useFile(file: File): Promise<void> {
+    this.custom = true;
+    this.shopWanted = false;
+    this.bedEnabled = false;
+    this.pauseReset(this.shop);
+    this.pauseKeep(this.bed);
+    this.pauseKeep(this.snowdin);
+    this.pauseKeep(this.onceUpon);
+    this.releaseTrack();
     this.resume();
-    if (this.track) {
-      this.track.pause();
-      URL.revokeObjectURL(this.track.src);
-    }
     const audio = new Audio(URL.createObjectURL(file));
     audio.loop = true;
     audio.volume = 0.62;
@@ -176,5 +210,185 @@ export class Sound {
     this.usingTrack = true;
     if (this.musicGain) this.musicGain.gain.value = 0;
     await audio.play();
+  }
+
+  /** Title/load bed: `/audio/title.ogg` then `.mp3`, then local Undertale tracks. Silent if missing. */
+  startTitleLoop(): void {
+    if (this.titleStarted || this.custom) return;
+    this.titleStarted = true;
+    this.bedEnabled = true;
+    this.watchVisibility();
+    this.armUnlock();
+    void this.ensureBed().then(() => this.applyMixer());
+  }
+
+  setBedEnabled(on: boolean): void {
+    if (this.custom) return;
+    this.bedEnabled = on;
+    this.applyMixer();
+  }
+
+  /** Menu open: stop every non-shop bed, then loop Shop. */
+  playShopMenu(): void {
+    if (this.custom) return;
+    this.shopWanted = true;
+    this.armUnlock();
+    void this.ensureShop().then(() => this.applyMixer());
+    this.applyMixer();
+  }
+
+  /** Menu close: stop Shop (pause + reset). Resume Respite if that bed is still enabled. */
+  stopShopMenu(): void {
+    if (this.custom) return;
+    this.shopWanted = false;
+    this.applyMixer();
+  }
+
+  private applyMixer(): void {
+    if (this.custom) return;
+
+    this.pauseKeep(this.snowdin);
+    this.pauseKeep(this.onceUpon);
+
+    if (this.shopWanted) {
+      this.pauseKeep(this.bed);
+      if (this.shop) {
+        this.shop.volume = MENU_VOLUME;
+        void this.playEl(this.shop);
+        this.usingTrack = true;
+        if (this.musicGain) this.musicGain.gain.value = 0;
+      }
+      return;
+    }
+
+    this.pauseReset(this.shop);
+    if (this.bedEnabled && this.bed) {
+      this.bed.volume = BED_VOLUME;
+      void this.playEl(this.bed);
+      this.usingTrack = true;
+      if (this.musicGain) this.musicGain.gain.value = 0;
+      return;
+    }
+
+    this.pauseKeep(this.bed);
+    this.usingTrack = false;
+  }
+
+  private async ensureBed(): Promise<void> {
+    if (this.bed) return;
+    for (const url of TITLE_SRCS) {
+      const el = await this.loadSrc(url, BED_VOLUME);
+      if (el) {
+        this.bed = el;
+        return;
+      }
+    }
+  }
+
+  private async ensureShop(): Promise<void> {
+    if (this.shop) return;
+    this.shop = await this.loadSrc(SHOP_SRC, MENU_VOLUME);
+  }
+
+  private async ensureAlts(): Promise<void> {
+    if (!this.snowdin) this.snowdin = await this.loadSrc(SNOWDIN_SRC, BED_VOLUME);
+    if (!this.onceUpon) this.onceUpon = await this.loadSrc(ONCE_SRC, BED_VOLUME);
+    this.pauseKeep(this.snowdin);
+    this.pauseKeep(this.onceUpon);
+  }
+
+  private loadSrc(url: string, volume: number): Promise<HTMLAudioElement | null> {
+    return new Promise((resolve) => {
+      const audio = new Audio();
+      audio.preload = "auto";
+      audio.loop = true;
+      audio.volume = volume;
+      audio.setAttribute("playsinline", "");
+      audio.setAttribute("webkit-playsinline", "");
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        audio.removeEventListener("canplaythrough", onOk);
+        audio.removeEventListener("canplay", onOk);
+        audio.removeEventListener("error", onErr);
+        window.clearTimeout(timer);
+        resolve(ok ? audio : null);
+      };
+      const onOk = () => finish(true);
+      const onErr = () => finish(false);
+      const timer = window.setTimeout(() => finish(audio.readyState >= 2), 8000);
+      audio.addEventListener("canplaythrough", onOk);
+      audio.addEventListener("canplay", onOk);
+      audio.addEventListener("error", onErr);
+      audio.src = url;
+    });
+  }
+
+  private async playEl(el: HTMLAudioElement | null): Promise<void> {
+    if (!el || document.hidden) return;
+    this.resume();
+    try {
+      await el.play();
+      this.disarmUnlock();
+    } catch {
+      this.armUnlock();
+    }
+  }
+
+  private pauseKeep(el: HTMLAudioElement | null): void {
+    if (!el) return;
+    el.pause();
+  }
+
+  private pauseReset(el: HTMLAudioElement | null): void {
+    if (!el) return;
+    el.pause();
+    el.currentTime = 0;
+  }
+
+  private armUnlock(): void {
+    if (this.unlock) return;
+    const unlock = () => {
+      this.resume();
+      this.applyMixer();
+    };
+    this.unlock = unlock;
+    window.addEventListener("pointerdown", unlock, true);
+    window.addEventListener("keydown", unlock, true);
+    window.addEventListener("touchstart", unlock, true);
+  }
+
+  private disarmUnlock(): void {
+    if (!this.unlock) return;
+    window.removeEventListener("pointerdown", this.unlock, true);
+    window.removeEventListener("keydown", this.unlock, true);
+    window.removeEventListener("touchstart", this.unlock, true);
+    this.unlock = null;
+  }
+
+  private watchVisibility(): void {
+    if (this.visHandler) return;
+    this.visHandler = () => {
+      if (document.hidden) {
+        this.pauseKeep(this.bed);
+        this.pauseKeep(this.shop);
+        this.pauseKeep(this.track);
+        return;
+      }
+      this.applyMixer();
+      if (this.custom && this.track) void this.track.play().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", this.visHandler);
+  }
+
+  private releaseTrack(): void {
+    if (!this.track) return;
+    const src = this.track.src;
+    this.track.pause();
+    this.track.removeAttribute("src");
+    this.track.load();
+    if (src.startsWith("blob:")) URL.revokeObjectURL(src);
+    this.track = null;
   }
 }

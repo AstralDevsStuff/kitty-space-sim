@@ -1,10 +1,14 @@
 import * as THREE from "three";
+import { gfx } from "../device";
 import { EARTH_R, V3, surfacePoint } from "../sim/math";
 import { LAUNCH_SITES, LaunchSite } from "../sim/sites";
 
-const PAD_LIFT = 14_000;
-const DOT_R = 2_600;
-const HIT_R = 42_000;
+const PAD_LIFT = 40_000;
+// Meter radii — from ~2.35 Earth-radii the old 1–3 km spheres were sub-pixel.
+const DOT_R = gfx.tier === "mobile" ? 95_000 : 70_000;
+const HIT_R = gfx.tier === "mobile" ? 320_000 : 180_000;
+const CRAFT_CORE = gfx.tier === "mobile" ? 110_000 : 80_000;
+const CRAFT_HALO = gfx.tier === "mobile" ? 170_000 : 120_000;
 
 function labelTexture(text: string, hot: boolean): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -50,9 +54,9 @@ function makeSelectRing(): THREE.Mesh {
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(DOT_R * 1.55, DOT_R * 2.05, 28),
     new THREE.MeshBasicMaterial({
-      color: 0xe07a3d,
+      color: 0xe8c4a0,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.55,
       side: THREE.DoubleSide,
       depthWrite: false,
     }),
@@ -65,11 +69,11 @@ function makeSelectRing(): THREE.Mesh {
 function makeCraftMarker(): THREE.Group {
   const g = new THREE.Group();
   const core = new THREE.Mesh(
-    new THREE.OctahedronGeometry(3_200, 0),
+    new THREE.OctahedronGeometry(CRAFT_CORE, 0),
     new THREE.MeshBasicMaterial({ color: 0xe8f4ff, depthWrite: false }),
   );
   const halo = new THREE.Mesh(
-    new THREE.OctahedronGeometry(5_200, 0),
+    new THREE.OctahedronGeometry(CRAFT_HALO, 0),
     new THREE.MeshBasicMaterial({
       color: 0x7eb8ff,
       transparent: true,
@@ -106,14 +110,14 @@ export class WorldMap {
     this.root.visible = false;
     const hitMat = new THREE.MeshBasicMaterial({ visible: false });
     for (const site of LAUNCH_SITES) {
-      const dot = makePadDot(0xb8cce0, DOT_R);
+      const dot = makePadDot(0xc8dce8, DOT_R * 0.85);
       const ring = makeSelectRing();
       const hit = new THREE.Mesh(new THREE.SphereGeometry(HIT_R, 10, 8), hitMat);
       const tex = labelTexture(shortName(site.name), false);
       const label = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false }),
       );
-      label.scale.set(200_000, 38_000, 1);
+      label.scale.set(gfx.tier === "mobile" ? 520_000 : 320_000, gfx.tier === "mobile" ? 90_000 : 56_000, 1);
       label.renderOrder = 8;
       this.root.add(ring, dot, hit, label);
       this.pins.push({ site, dot, ring, hit, label, tex, normal: new THREE.Vector3() });

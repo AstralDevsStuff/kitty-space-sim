@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { gfx } from "../device";
 import { VehicleSpec } from "../sim/catalog";
 import { PartDef, partById } from "../sim/parts";
 import { NozzleEmitter } from "./particles";
-import { makePlume } from "./scenery";
+import { makePlume, resizeTexture } from "./scenery";
 
 export type RocketView = {
   root: THREE.Group;
@@ -15,13 +17,71 @@ export type RocketView = {
 
 const loader = new GLTFLoader();
 const texCache = new Map<string, THREE.CanvasTexture>();
+const sharedGltfMaps = new WeakMap<THREE.Texture, THREE.Texture>();
+
+function disposeGltfScene(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry.dispose();
+  });
+}
+
+function loadGltf(url: string, timeoutMs: number): Promise<GLTF> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`Load timed out (${Math.round(timeoutMs / 1000)}s)`));
+    }, timeoutMs);
+    loader.load(
+      url,
+      (gltf) => {
+        if (settled) {
+          disposeGltfScene(gltf.scene);
+          return;
+        }
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(gltf);
+      },
+      undefined,
+      (err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
+async function loadGltfRetry(url: string, timeoutMs: number): Promise<GLTF> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await loadGltf(url, timeoutMs);
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw last instanceof Error ? last : new Error(String(last));
+}
 
 export async function createRocket(spec: VehicleSpec, env: THREE.Texture | null, partIds?: string[]): Promise<RocketView> {
   if (spec.kind === "procedural") {
     return buildProcedural(spec, partIds ?? ["fins", "merlin", "tank-m", "nose"], env);
   }
   if (!spec.file) throw new Error(`No model for ${spec.name}`);
-  const gltf = await loader.loadAsync(`/models/${spec.file}`);
+  const url = `/models/${spec.file}`;
+  let gltf: GLTF;
+  try {
+    gltf = await loadGltfRetry(url, gfx.glbLoadTimeoutMs);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${spec.name} (${spec.file}): ${msg}`);
+  }
   const modelHeight = spec.height;
   stripUtility(gltf.scene);
   fitToHeight(gltf.scene, modelHeight);
@@ -34,11 +94,59 @@ export async function createRocket(spec: VehicleSpec, env: THREE.Texture | null,
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = gfx.shadows;
+      mesh.receiveShadow = gfx.shadows;
     }
   });
   return { root, stages, nozzles, fairings: [], height };
+}
+
+/** Stand-in stack so hangar selection still works if a GLB 404s / OOMs / times out. */
+export function createFallbackRocket(spec: VehicleSpec, env: THREE.Texture | null): RocketView {
+  const stages = spec.stages.map((s) => {
+    const g = new THREE.Group();
+    g.name = s.name;
+    return g;
+  });
+  const paints = [0xc8cdd2, 0xd8d4cc, 0xb8bec4, 0xe8e4dc];
+  let y = 0;
+  const height = Math.max(8, spec.height);
+  spec.stages.forEach((st, i) => {
+    const h = Math.max(4, height * Math.max(0.08, st.y1 - st.y0));
+    const r = Math.max(0.55, Math.sqrt(spec.area / Math.PI) * (st.booster ? 0.55 : 0.85));
+    const mat = new THREE.MeshStandardMaterial({
+      color: paints[i % paints.length],
+      roughness: 0.48,
+      metalness: 0.22,
+      envMap: env,
+      envMapIntensity: 0.55,
+    });
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.98, h, 18), mat);
+    tank.position.y = y + h / 2;
+    stages[i].add(tank);
+    if (st.thrustVac > 1000) {
+      const bell = new THREE.Mesh(
+        new THREE.ConeGeometry(r * 0.42, Math.min(4.2, h * 0.22), 12),
+        new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.4, metalness: 0.6 }),
+      );
+      bell.position.y = y - 0.4;
+      bell.rotation.x = Math.PI;
+      stages[i].add(bell);
+    }
+    y += h;
+  });
+  const root = new THREE.Group();
+  root.name = `${spec.name} (stand-in)`;
+  for (const s of stages) root.add(s);
+  const nozzles = attachNozzles(stages, spec);
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = gfx.shadows;
+      mesh.receiveShadow = gfx.shadows;
+    }
+  });
+  return { root, stages, nozzles, fairings: [], height: Math.max(y, height) };
 }
 
 function buildProcedural(spec: VehicleSpec, ids: string[], env: THREE.Texture | null): RocketView {
@@ -78,8 +186,8 @@ function buildProcedural(spec: VehicleSpec, ids: string[], env: THREE.Texture | 
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = gfx.shadows;
+      mesh.receiveShadow = gfx.shadows;
     }
   });
   return { root, stages, nozzles, fairings, height: Math.max(y, 8) };
@@ -130,6 +238,13 @@ function bakeStages(root: THREE.Object3D, spec: VehicleSpec, env: THREE.Texture 
     if (!mesh.isMesh) return;
     const geom = mesh.geometry.clone();
     geom.applyMatrix4(mesh.matrixWorld);
+    if (gfx.liteGltf) {
+      for (const name of Object.keys(geom.attributes)) {
+        if (name !== "position" && name !== "normal" && name !== "uv" && name !== "color") {
+          geom.deleteAttribute(name);
+        }
+      }
+    }
     const material = enhance(mesh.material, env, spec.protectMaterials);
     const engine = /engine|nozzle|raptor|bell/i.test(lineage(mesh));
     geom.computeBoundingBox();
@@ -180,6 +295,9 @@ function splitIntoStages(
     if (!ids.length) return;
     const g = new THREE.BufferGeometry();
     for (const attrName of Object.keys(geom.attributes)) {
+      if (gfx.liteGltf && attrName !== "position" && attrName !== "normal" && attrName !== "uv" && attrName !== "color") {
+        continue;
+      }
       const copied = copyAttr(geom.getAttribute(attrName), ids);
       if (copied) g.setAttribute(attrName, copied);
     }
@@ -203,7 +321,8 @@ function copyAttr(
     for (let k = 0; k < item; k++) arr[i * item + k] = src.getComponent(ids[i], k);
   }
   const attr = new THREE.BufferAttribute(arr, item);
-  attr.normalized = src.normalized;
+  // getComponent already returns de-normalized floats (UV, COLOR_0 0–1).
+  attr.normalized = false;
   return attr;
 }
 
@@ -259,18 +378,46 @@ function enhance(
 
 function prepareMap(tex: THREE.Texture | null): THREE.Texture | null {
   if (!tex) return null;
+  if (gfx.liteGltf) {
+    const cached = sharedGltfMaps.get(tex);
+    if (cached) return cached;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(tex.anisotropy || 1, gfx.earthAnisotropy);
+    const sized = resizeTexture(tex, gfx.maxTextureSize);
+    sized.anisotropy = gfx.earthAnisotropy;
+    sharedGltfMaps.set(tex, sized);
+    sharedGltfMaps.set(sized, sized);
+    return sized;
+  }
   const copy = tex.clone();
   copy.colorSpace = THREE.SRGBColorSpace;
   copy.flipY = tex.flipY;
   copy.wrapS = tex.wrapS;
   copy.wrapT = tex.wrapT;
   copy.channel = tex.channel;
-  copy.anisotropy = Math.max(tex.anisotropy, 8);
+  copy.anisotropy = Math.min(Math.max(tex.anisotropy, 8), gfx.earthAnisotropy);
   copy.needsUpdate = true;
   return copy;
 }
 
 function enhanceOne(source: THREE.Material, env: THREE.Texture | null, protect: boolean): THREE.Material {
+  if (gfx.liteGltf && source instanceof THREE.MeshPhysicalMaterial) {
+    return enhanceOne(
+      new THREE.MeshStandardMaterial({
+        map: source.map,
+        color: source.color,
+        vertexColors: source.vertexColors,
+        normalMap: source.normalMap,
+        roughness: source.roughness,
+        metalness: source.metalness,
+        transparent: source.transparent,
+        opacity: source.opacity,
+        side: THREE.DoubleSide,
+      }),
+      env,
+      true,
+    );
+  }
   // Sketchfab unlit (Ares V): MeshBasicMaterial + atlas. Keep the original map;
   // convert to Standard so ACES/sun actually light it. Missing COLOR_0 after a
   // stage split used to leave vertexColors on and the rocket rendered black.
@@ -293,12 +440,21 @@ function enhanceOne(source: THREE.Material, env: THREE.Texture | null, protect: 
     return m;
   }
   if (source instanceof THREE.MeshStandardMaterial) {
-    if (protect) {
-      const m = source.clone();
+    if (protect || gfx.liteGltf) {
+      const m = gfx.liteGltf ? source : source.clone();
+      if (!gfx.liteGltf) {
+        m.map = prepareMap(m.map);
+        m.envMap = env;
+        m.envMapIntensity = 0.55;
+        m.side = THREE.DoubleSide;
+        return m;
+      }
       m.map = prepareMap(m.map);
       m.envMap = env;
-      m.envMapIntensity = 0.55;
+      m.envMapIntensity = 0.45;
       m.side = THREE.DoubleSide;
+      m.metalness = Math.min(m.metalness, 0.45);
+      m.roughness = Math.max(m.roughness, 0.35);
       return m;
     }
     const rough = source.roughnessMap ? source.roughness : source.roughness >= 0.98 ? 0.48 : source.roughness;
@@ -346,7 +502,7 @@ function attachNozzles(stages: THREE.Group[], spec: VehicleSpec): NozzleEmitter[
     group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh && (o.userData.engine || /engine|nozzle|raptor|bell/i.test(o.name))) engines.push(o);
     });
-    if (engines.length && engines.length < 40) {
+    if (engines.length && engines.length < (gfx.liteGltf ? 12 : 40)) {
       for (const engine of engines) {
         const box = new THREE.Box3().setFromObject(engine);
         const c = box.getCenter(new THREE.Vector3());
@@ -551,8 +707,8 @@ function makePart(part: PartDef, env: THREE.Texture | null): THREE.Group {
   g.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = gfx.shadows;
+      mesh.receiveShadow = gfx.shadows;
     }
   });
   return g;

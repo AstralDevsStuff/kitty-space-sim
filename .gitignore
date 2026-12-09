@@ -21,3 +21,9 @@ kitty-space-unreal/.vs/
 .env
 .env.*
 !.env.example
+
+# Licensed local audio (Steam OST) — do not ship / commit
+aether/public/audio/*.mp3
+aether/public/audio/*.ogg
+aether/public/audio/*.m4a
+aether/public/audio/*.wav

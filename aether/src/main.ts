@@ -40,7 +40,7 @@ import { PARTS, TEMPLATES, compileParts, partById, stackHeight } from "./sim/par
 import { OrbitMap } from "./render/map2d";
 import { WORLD_MAP_DISTANCE, WorldMap } from "./render/worldmap";
 import { ExhaustParticles } from "./render/particles";
-import { RocketView, createRocket } from "./render/rockets";
+import { RocketView, createFallbackRocket, createRocket } from "./render/rockets";
 import {
   Scenery,
   buildScenery,
@@ -55,6 +55,7 @@ import {
 } from "./render/scenery";
 import { LaunchSite, LAUNCH_SITES, defaultSiteForVehicle, siteLatRad, siteLonRad } from "./sim/sites";
 import { MISSIONS, MissionId, missionById } from "./sim/missions";
+import { Capacitor } from "@capacitor/core";
 import { device, effectivePixelRatio, gfx, initDevice } from "./device";
 
 initDevice();
@@ -65,6 +66,10 @@ const renderer = new THREE.WebGLRenderer({
   antialias: gfx.tier === "desktop",
   logarithmicDepthBuffer: true,
   powerPreference: gfx.powerPreference,
+  alpha: false,
+  stencil: false,
+  depth: true,
+  failIfMajorPerformanceCaveat: false,
 });
 renderer.setPixelRatio(effectivePixelRatio());
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -74,6 +79,41 @@ renderer.toneMappingExposure = 1.22;
 renderer.setClearColor(0xa8d0f2, 1);
 renderer.shadowMap.enabled = gfx.shadows;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+if (gfx.tier === "mobile") renderer.debug.checkShaderErrors = false;
+
+let gpuLost = false;
+let frameErrors = 0;
+let hudAcc = 0;
+
+function gpuOverlay(title: string, copy: string, showContinue: boolean): void {
+  const el = document.getElementById("gpu-reset");
+  if (!el) return;
+  const t = document.getElementById("gpu-reset-title");
+  const c = document.getElementById("gpu-reset-copy");
+  if (t) t.textContent = title;
+  if (c) c.textContent = copy;
+  const cont = document.getElementById("gpu-continue");
+  if (cont) cont.classList.toggle("hidden", !showContinue);
+  el.classList.remove("hidden");
+}
+
+function hideGpuOverlay(): void {
+  document.getElementById("gpu-reset")?.classList.add("hidden");
+}
+
+canvas.addEventListener("webglcontextlost", (e) => {
+  e.preventDefault();
+  gpuLost = true;
+  gpuOverlay("GPU reset", "Safari reset the GPU. Holding the sim until it comes back…", false);
+});
+canvas.addEventListener("webglcontextrestored", () => {
+  gpuLost = false;
+  frameErrors = 0;
+  resizeRenderer();
+  renderer.shadowMap.enabled = gfx.shadows;
+  clock = performance.now();
+  gpuOverlay("GPU reset", "Graphics came back. Continue, or reload if the sky is still black.", true);
+});
 
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xb4d4ee, 700, 8800);
@@ -98,6 +138,7 @@ const flame = new THREE.PointLight(0xff8a3c, 0, 90, 2);
 scene.add(flame);
 
 const sound = new Sound();
+sound.startTitleLoop();
 const keys = new Set<string>();
 const nav = document.querySelector<HTMLCanvasElement>("#navball")!;
 const navCtx = nav.getContext("2d")!;
@@ -128,12 +169,13 @@ let dragX = 0;
 let dragY = 0;
 let mapMode = false;
 let particles: ExhaustParticles | null = null;
-let orbitMap: OrbitMap;
+let orbitMap: OrbitMap | null = null;
 let worldMap: WorldMap;
 let touchPitch = 0;
 let touchYaw = 0;
 let touchRoll = 0;
 let stickDrag = false;
+let throttleDrag = false;
 let stickCx = 0;
 let stickCy = 0;
 const focusVec = new THREE.Vector3();
@@ -156,6 +198,12 @@ const camLook = new THREE.Vector3();
 const camOrbitScratch = new THREE.Vector3();
 const camOrbitQuat = new THREE.Quaternion();
 const camOrbitAxis = new THREE.Vector3();
+const camSmoothLook = new THREE.Vector3();
+const camSmoothUp = new THREE.Vector3(0, 1, 0);
+const chaseFwd = new THREE.Vector3(0, 0, 1);
+const chaseRightV = new THREE.Vector3(1, 0, 0);
+const chaseUpV = new THREE.Vector3(0, 1, 0);
+let camReady = false;
 const nose = v3();
 const up = v3();
 const east = v3();
@@ -179,6 +227,7 @@ function toast(text: string): void {
 }
 
 function clampStick(v: number): number {
+  if (Math.abs(v) < 0.06) return 0;
   return Math.max(-1, Math.min(1, v));
 }
 
@@ -209,6 +258,35 @@ function craftAtSite(): void {
   craft.throttle = 0;
   craft.time = 0;
   craft.heat = 0;
+}
+
+function viewSize(): { w: number; h: number } {
+  const vv = window.visualViewport;
+  if (vv && vv.width > 2 && vv.height > 2) return { w: vv.width, h: vv.height };
+  return { w: window.innerWidth, h: window.innerHeight };
+}
+
+function resizeRenderer(): void {
+  const { w, h } = viewSize();
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(effectivePixelRatio());
+  renderer.setSize(w, h, false);
+}
+
+function resetView(): void {
+  camOrbitYaw = 0;
+  camOrbitPitch = 0;
+  zoom = 1;
+  camReady = false;
+}
+
+function capturePointer(el: HTMLElement, pointerId: number): void {
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    /* Safari: capture can throw if the pointer already released. */
+  }
 }
 
 function rotateCamOffset(off: THREE.Vector3, yawA: number, pitchA: number, upV: V3, eastV: V3): void {
@@ -289,7 +367,16 @@ async function selectVehicle(next: VehicleSpec, parts?: string[]): Promise<void>
   markActive(next.id);
   toast(`Bringing up ${next.name}`);
   try {
-    const view = await createRocket(next, env, parts);
+    let view: RocketView;
+    let usedFallback = false;
+    try {
+      view = await createRocket(next, env, parts);
+    } catch (err) {
+      usedFallback = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      toast(`${next.name} model failed — stand-in stack. ${msg}`);
+      view = createFallbackRocket(next, env);
+    }
     if (mine !== token) {
       dropView(view);
       return;
@@ -306,11 +393,53 @@ async function selectVehicle(next: VehicleSpec, parts?: string[]): Promise<void>
       lon: siteLonRad(launchSite),
     });
     particles?.setEmitters(view.nozzles);
-    toast("");
+    if (!usedFallback) toast("");
   } catch (err) {
     console.error(err);
-    toast("That model did not load.");
+    const msg = err instanceof Error ? err.message : String(err);
+    toast(msg.includes(next.name) ? msg : `${next.name} did not load — ${msg}`);
   }
+}
+
+function isMapOpen(): boolean {
+  return worldMap?.isOpen() ?? false;
+}
+
+function isHelpOpen(): boolean {
+  return !$("help").classList.contains("hidden");
+}
+
+function isCreditsOpen(): boolean {
+  return !$("credits").classList.contains("hidden");
+}
+
+/** Shop on any menu; Respite only on the title card with no overlay. Never layered. */
+function syncMenuMusic(): void {
+  const menuOpen =
+    mode === "hangar" ||
+    mode === "builder" ||
+    mode === "end" ||
+    isCreditsOpen() ||
+    isHelpOpen() ||
+    isMapOpen() ||
+    (mode === "flight" && paused);
+  if (menuOpen) sound.playShopMenu();
+  else sound.stopShopMenu();
+  sound.setBedEnabled(mode === "title");
+}
+
+function setMapOpen(open: boolean): void {
+  worldMap?.setOpen(open);
+  const wrap = document.getElementById("map-wrap");
+  if (wrap) wrap.classList.toggle("hidden", !open);
+  // Never drive #map-wrap via the old 2D OrbitMap — that hid Close/legend on iPhone.
+  $("hangar").classList.toggle("map-open", open && mode === "hangar");
+  $("builder").classList.toggle("map-open", open && mode === "builder");
+  camera.far = open ? 2.4e8 : 3e7;
+  camera.near = open ? 800 : 0.25;
+  camera.updateProjectionMatrix();
+  camReady = false;
+  syncMenuMusic();
 }
 
 function swapRocket(view: RocketView): void {
@@ -327,7 +456,13 @@ function dropView(view: RocketView): void {
     if (!mesh.isMesh) return;
     mesh.geometry.dispose();
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) m.dispose();
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      for (const tex of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.aoMap, std.emissiveMap, std.alphaMap]) {
+        if (tex && tex !== env) tex.dispose();
+      }
+      m.dispose();
+    }
   });
 }
 
@@ -363,15 +498,23 @@ function buildHangar(): void {
   list.innerHTML = "";
   for (const v of VEHICLES) {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "card-btn";
     b.dataset.id = v.id;
     b.innerHTML = `${v.name}<small>${v.tagline}</small>`;
-    b.onclick = () => {
+    const pick = (e: Event): void => {
+      e.preventDefault();
+      e.stopPropagation();
       launchSite = defaultSiteForVehicle(v.id);
       writeSitePanel();
       relocateLaunchSite(scenery, launchSite);
       void selectVehicle(v);
     };
+    b.onclick = pick;
+    b.addEventListener("pointerup", (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      pick(e);
+    });
     list.appendChild(b);
   }
   buildSitePicker();
@@ -669,13 +812,123 @@ function finish(title: string, copy: string): void {
   $("end-copy").textContent = copy;
   show("end");
   hide("hud");
+  syncMenuMusic();
 }
 
-function frame(now: number): void {
-  requestAnimationFrame(frame);
-  if (docHidden) return;
-  const dt = Math.min(0.05, (now - clock) / 1000);
+function applyCamera(dt: number, focus: V3, alt: number, mapOpen: boolean): void {
+  localFrame(focus, up, east, north);
+  chaseUpV.set(up.x, up.y, up.z);
+
+  if (mapOpen) {
+    const dist = Math.max(EARTH_R * 1.4, WORLD_MAP_DISTANCE * zoom);
+    camDesired.set(up.x * dist, up.y * dist, up.z * dist);
+    rotateCamOffset(camDesired, camOrbitYaw, camOrbitPitch, up, east);
+    camDesired.x -= focus.x;
+    camDesired.y -= focus.y;
+    camDesired.z -= focus.z;
+    camLook.set(-focus.x, -focus.y, -focus.z);
+    const kMap = 1 - Math.exp(-dt * 7);
+    if (!camReady) {
+      camera.position.copy(camDesired);
+      camReady = true;
+    } else {
+      camera.position.lerp(camDesired, kMap);
+    }
+    camera.up.set(north.x, north.y, north.z);
+    camera.lookAt(camLook);
+    return;
+  }
+
+  const flying = mode === "flight" && launched;
+  if (!flying) {
+    if ((mode === "title" || mode === "hangar" || mode === "builder") && !dragging) yaw += dt * 0.07;
+    const dist = Math.max(48, (rocket?.height ?? 40) * 1.68 * zoom);
+    const cp = Math.cos(pitchCam);
+    const sp = Math.sin(pitchCam);
+    const sy = Math.sin(yaw);
+    const cy = Math.cos(yaw);
+    camDesired.set(
+      (east.x * sy * cp + up.x * sp + north.x * cy * cp) * dist,
+      (east.y * sy * cp + up.y * sp + north.y * cy * cp) * dist,
+      (east.z * sy * cp + up.z * sp + north.z * cy * cp) * dist,
+    );
+    rotateCamOffset(camDesired, camOrbitYaw, camOrbitPitch, up, east);
+    const lookH = (rocket?.height ?? 24) * 0.22;
+    camLook.set(up.x * lookH, up.y * lookH, up.z * lookH);
+  } else if (craft && rocket) {
+    qRot(nose, craft.q, { x: 0, y: 1, z: 0 });
+    const along = nose.x * up.x + nose.y * up.y + nose.z * up.z;
+    let fx = nose.x - up.x * along;
+    let fy = nose.y - up.y * along;
+    let fz = nose.z - up.z * along;
+    const fl = Math.hypot(fx, fy, fz);
+    if (fl < 0.18) {
+      fx = east.x;
+      fy = east.y;
+      fz = east.z;
+    } else {
+      fx /= fl;
+      fy /= fl;
+      fz /= fl;
+    }
+    if (!camReady) {
+      chaseFwd.set(fx, fy, fz);
+    } else {
+      const lag = 1 - Math.exp(-dt * 2.35);
+      chaseFwd.set(
+        chaseFwd.x + (fx - chaseFwd.x) * lag,
+        chaseFwd.y + (fy - chaseFwd.y) * lag,
+        chaseFwd.z + (fz - chaseFwd.z) * lag,
+      );
+      if (chaseFwd.lengthSq() < 1e-8) chaseFwd.set(fx, fy, fz);
+      else chaseFwd.normalize();
+    }
+    chaseRightV.crossVectors(chaseFwd, chaseUpV);
+    if (chaseRightV.lengthSq() < 1e-8) chaseRightV.set(east.x, east.y, east.z);
+    chaseRightV.normalize();
+    chaseFwd.crossVectors(chaseUpV, chaseRightV).normalize();
+
+    const h = rocket.height || 40;
+    const dist = (h * 1.85 + 24) * zoom * (1 + Math.pow(Math.max(alt, 0) / 140_000, 0.48) * 0.26);
+    const lift = dist * 0.17;
+    const side = dist * 0.05;
+    camDesired.set(
+      -chaseFwd.x * dist + chaseUpV.x * lift + chaseRightV.x * side,
+      -chaseFwd.y * dist + chaseUpV.y * lift + chaseRightV.y * side,
+      -chaseFwd.z * dist + chaseUpV.z * lift + chaseRightV.z * side,
+    );
+    rotateCamOffset(camDesired, camOrbitYaw, camOrbitPitch, up, east);
+    const lookH = h * 0.3;
+    camLook.set(chaseUpV.x * lookH, chaseUpV.y * lookH, chaseUpV.z * lookH);
+  }
+
+  const k = 1 - Math.exp(-dt * (flying ? 5.1 : 3.8));
+  if (!camReady) {
+    camera.position.copy(camDesired);
+    camSmoothLook.copy(camLook);
+    camSmoothUp.copy(chaseUpV);
+    camReady = true;
+  } else {
+    camera.position.lerp(camDesired, k);
+    camSmoothLook.lerp(camLook, k);
+    camSmoothUp.lerp(chaseUpV, 1 - Math.exp(-dt * 5.4));
+  }
+  camOrbitScratch.copy(camSmoothLook).sub(camera.position);
+  if (camOrbitScratch.lengthSq() > 1e-8) {
+    camOrbitScratch.normalize();
+    if (Math.abs(camOrbitScratch.dot(camSmoothUp)) > 0.97) {
+      camSmoothUp.add(chaseRightV).normalize();
+    }
+  }
+  camera.up.copy(camSmoothUp);
+  camera.lookAt(camSmoothLook);
+}
+
+function tickFrame(now: number): void {
+  const rawDt = (now - clock) / 1000;
   clock = now;
+  if (rawDt > 0.28) return;
+  const dt = Math.min(0.05, rawDt);
   const kb = device.showKeyboardUi;
   const holdPitch =
     (kb && keys.has("s") ? 1 : 0) - (kb && keys.has("w") ? 1 : 0) + touchPitch;
@@ -714,8 +967,12 @@ function frame(now: number): void {
         window.setTimeout(() => hide("banner"), 4200);
         $("callout").textContent = "Kármán line";
       }
-      updateHud(craft, g.phase);
-      updateReentryVisual(craft);
+      hudAcc += dt;
+      if (gfx.tier !== "mobile" || hudAcc > 0.12) {
+        hudAcc = 0;
+        updateHud(craft, g.phase);
+      }
+      if (craft.heat > 0.04) updateReentryVisual(craft);
       if (craft.heat > 2.8 && !heatWarned) {
         heatWarned = true;
         toast("Entry heating — watch the heat meter");
@@ -785,13 +1042,13 @@ function frame(now: number): void {
     );
   }
 
-  const mapOpen = orbitMap?.isOpen() ?? false;
+  const mapOpen = isMapOpen();
   applyMapView(scenery, mapOpen);
   if (mapOpen) {
     scenery.earth.visible = true;
-    scenery.clouds.visible = true;
+    scenery.clouds.visible = gfx.mapClouds;
     scenery.atmo.visible = true;
-    scenery.karman.visible = true;
+    scenery.karman.visible = gfx.tier === "desktop";
     scenery.pad.visible = false;
     scenery.patch.visible = false;
     scenery.site.visible = false;
@@ -804,86 +1061,49 @@ function frame(now: number): void {
   } else {
     renderer.setClearColor(0xa8d0f2, 1);
   }
-  worldMap?.update(focus, craft?.pos ?? null, launchSite.id, camera);
-  const chase = mode === "flight" && launched && !mapOpen;
-  localFrame(focus, up, east, north);
-  if (mapOpen) {
-    const dist = Math.max(EARTH_R * 1.4, WORLD_MAP_DISTANCE * zoom);
-    camDesired.set(up.x * dist, up.y * dist, up.z * dist);
-    rotateCamOffset(camDesired, camOrbitYaw, camOrbitPitch, up, east);
-    camDesired.x -= focus.x;
-    camDesired.y -= focus.y;
-    camDesired.z -= focus.z;
-    camLook.set(-focus.x, -focus.y, -focus.z);
-  } else if (!chase) {
-    if ((mode === "title" || mode === "hangar" || mode === "builder") && !dragging) yaw += dt * 0.07;
-    const dist = Math.max(55, (rocket?.height ?? 40) * (rocket ? 1.85 : 1.55) * zoom);
-    const cp = Math.cos(pitchCam);
-    const sp = Math.sin(pitchCam);
-    const sy = Math.sin(yaw);
-    const cy = Math.cos(yaw);
-    camDesired.set(
-      (east.x * sy * cp + up.x * sp + north.x * cy * cp) * dist,
-      (east.y * sy * cp + up.y * sp + north.y * cy * cp) * dist,
-      (east.z * sy * cp + up.z * sp + north.z * cy * cp) * dist,
-    );
-    const lookH = (rocket?.height ?? 24) * 0.2;
-    camLook.set(up.x * lookH, up.y * lookH, up.z * lookH);
-  } else if (craft && rocket) {
-    const right = v3();
-    qRot(nose, craft.q, { x: 0, y: 1, z: 0 });
-    qRot(right, craft.q, { x: 1, y: 0, z: 0 });
-    const pull = ((rocket.height || 40) * 1.55 + 36 + Math.pow(Math.max(alt, 1), 0.62) * 1.15) * zoom;
-    const along = nose.x * up.x + nose.y * up.y + nose.z * up.z;
-    let backX = nose.x - up.x * along;
-    let backY = nose.y - up.y * along;
-    let backZ = nose.z - up.z * along;
-    const bl = Math.hypot(backX, backY, backZ);
-    if (bl < 0.15) {
-      backX = east.x;
-      backY = east.y;
-      backZ = east.z;
-    } else {
-      backX /= bl;
-      backY /= bl;
-      backZ /= bl;
-    }
-    const mid = rocket.height * 0.44;
-    const side = 0.42;
-    const lift = 0.22;
-    camDesired.set(
-      (-backX * pull + right.x * pull * side + up.x * pull * lift),
-      (-backY * pull + right.y * pull * side + up.y * pull * lift + mid * 0.35),
-      (-backZ * pull + right.z * pull * side + up.z * pull * lift),
-    );
-    camLook.set(nose.x * mid, nose.y * mid, nose.z * mid);
-  }
-  if (!mapOpen) {
-    camOrbitScratch.copy(camDesired);
-    rotateCamOffset(camOrbitScratch, camOrbitYaw, camOrbitPitch, up, east);
-    camDesired.copy(camOrbitScratch);
-  }
-  const blend = 1 - Math.exp(-dt * 3.4);
-  camera.position.lerp(camDesired, blend);
-  const focusLen = len3(focus) || 1;
-  if (mapOpen) camera.up.set(north.x, north.y, north.z);
-  else camera.up.set(focus.x / focusLen, focus.y / focusLen, focus.z / focusLen);
-  camera.lookAt(camLook);
+  applyCamera(dt, focus, alt, mapOpen);
   scenery.sky.position.copy(camera.position);
+  worldMap?.update(focus, craft?.pos ?? null, launchSite.id, camera);
   sound.update(craft?.throttle ?? 0, alt, mode === "flight" && !paused, alt < 120, craft?.qDyn ?? 0);
-  orbitMap?.draw(craft, launched);
+  if (!device.showTouchUi) orbitMap?.draw(craft, launched);
 
   renderer.render(scene, camera);
 }
 
+function frame(now: number): void {
+  requestAnimationFrame(frame);
+  if (gpuLost || docHidden) return;
+  try {
+    tickFrame(now);
+    frameErrors = 0;
+  } catch (err) {
+    frameErrors++;
+    console.error(err);
+    if (frameErrors >= 12) {
+      gpuLost = true;
+      gpuOverlay("Graphics stall", "The render loop hit repeated errors. Reload to recover.", false);
+    }
+  }
+}
+
 function toggleWorldMap(): void {
-  const open = !(orbitMap?.isOpen() ?? false);
-  orbitMap?.setOpen(open);
-  worldMap?.setOpen(open);
+  const open = !isMapOpen();
+  setMapOpen(open);
   if (open) {
     zoom = 1;
-    toast("Earth — drag to spin the world, tap a pad");
+    camOrbitYaw = 0;
+    camOrbitPitch = 0;
+    toast(device.showTouchUi ? "Earth — drag to spin · tap a pad marker" : "Earth — drag to spin the world, click a pad");
   }
+}
+
+function shiftVehicle(dir: number): void {
+  const i = VEHICLES.findIndex((v) => v.id === spec.id);
+  const next = VEHICLES[(i + dir + VEHICLES.length) % VEHICLES.length];
+  launchSite = defaultSiteForVehicle(next.id);
+  writeSitePanel();
+  relocateLaunchSite(scenery, launchSite);
+  void selectVehicle(next);
 }
 
 function goHangar(): void {
@@ -892,12 +1112,12 @@ function goHangar(): void {
   paused = false;
   finished = false;
   heatWarned = false;
-  camOrbitYaw = 0;
-  camOrbitPitch = 0;
+  resetView();
+  yaw = 0.7;
+  pitchCam = 0.16;
   syncPadDress(scenery, missionById(missionId).dressRehearsal);
   mapMode = false;
-  orbitMap?.setOpen(false);
-  worldMap?.setOpen(false);
+  setMapOpen(false);
   hide("title");
   hide("builder");
   hide("hud");
@@ -906,6 +1126,7 @@ function goHangar(): void {
   hide("banner");
   show("hangar");
   if (!rocket) void selectVehicle(spec);
+  syncMenuMusic();
 }
 
 function goFlight(): void {
@@ -922,11 +1143,11 @@ function goFlight(): void {
   maxQCalled = false;
   warp = 1;
   guideMode = "manual";
-  sasOn = false;
+  sasOn = device.showTouchUi;
   playerThrottle = 0;
+  resetView();
   mapMode = false;
-  orbitMap?.setOpen(false);
-  worldMap?.setOpen(false);
+  setMapOpen(false);
   craftAtSite();
   craft.throttle = 0;
   heatWarned = false;
@@ -939,6 +1160,7 @@ function goFlight(): void {
   hide("end");
   show("hud");
   $("callout").textContent = "";
+  syncMenuMusic();
 }
 
 window.addEventListener("keydown", (e) => {
@@ -946,12 +1168,12 @@ window.addEventListener("keydown", (e) => {
   keys.add(k);
   if (k === "h") {
     $("help").classList.toggle("hidden");
+    syncMenuMusic();
     return;
   }
   if (e.key === "Escape") {
-    if (orbitMap?.isOpen()) {
-      orbitMap.setOpen(false);
-      worldMap?.setOpen(false);
+    if (isMapOpen()) {
+      setMapOpen(false);
       e.preventDefault();
       return;
     }
@@ -978,6 +1200,10 @@ window.addEventListener("keydown", (e) => {
     sasOn = !sasOn;
     toast(sasOn ? "SAS on" : "SAS off");
   }
+  if (k === "v") {
+    resetView();
+    toast("Camera reset");
+  }
   if (k === "]") warp = Math.min(1000, warp * 5);
   if (k === "[") warp = Math.max(1, warp / 5);
   if (k === "z") playerThrottle = 1;
@@ -994,17 +1220,27 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 
 let dragDist = 0;
+function hudBlocksPointer(e: PointerEvent): boolean {
+  const top = document.elementFromPoint(e.clientX, e.clientY);
+  if (!top || top === canvas) return false;
+  return !!top.closest(
+    "#hud, #map-wrap, .screen, #toast, #music-btn, #help, .stick-wrap, #throttle-v, .stage-btn, .hud-chip, .touch-controls, #gpu-reset, #vehicle-list, .pager-btn",
+  );
+}
+
 canvas.addEventListener("pointerdown", (e) => {
   if (e.target !== canvas) return;
+  if (hudBlocksPointer(e)) return;
   dragging = true;
   dragDist = 0;
   dragX = e.clientX;
   dragY = e.clientY;
-  canvas.setPointerCapture(e.pointerId);
+  capturePointer(canvas, e.pointerId);
 });
 window.addEventListener("pointerup", (e) => {
   if (dragging && dragDist < 10 && worldMap?.isOpen()) {
-    const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    const vs = viewSize();
+    const ndc = new THREE.Vector2((e.clientX / vs.w) * 2 - 1, -(e.clientY / vs.h) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, camera);
     const site = worldMap.pick(ray);
@@ -1020,13 +1256,13 @@ window.addEventListener("pointerup", (e) => {
   dragging = false;
 });
 window.addEventListener("pointermove", (e) => {
-  if (!dragging) return;
+  if (!dragging || stickDrag || throttleDrag) return;
   const dx = e.clientX - dragX;
   const dy = e.clientY - dragY;
   dragDist += Math.hypot(dx, dy);
   camOrbitYaw -= dx * 0.005;
   camOrbitPitch = Math.max(-1.05, Math.min(1.05, camOrbitPitch + dy * 0.004));
-  const chase = mode === "flight" && launched && !(orbitMap?.isOpen() ?? false);
+  const chase = mode === "flight" && launched && !isMapOpen();
   if (!chase) {
     yaw -= dx * 0.005;
     pitchCam = Math.max(-0.15, Math.min(1.15, pitchCam + dy * 0.004));
@@ -1038,16 +1274,15 @@ canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
-    zoom = Math.max(0.2, Math.min(30, zoom * Math.exp(e.deltaY * 0.001)));
+    if (e.ctrlKey || gfx.tier === "mobile") return;
+    const zMax = gfx.cameraZoomMax;
+    zoom = Math.max(0.35, Math.min(zMax, zoom * Math.exp(e.deltaY * 0.001)));
   },
   { passive: false },
 );
-window.addEventListener("resize", () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setPixelRatio(effectivePixelRatio());
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
+window.addEventListener("resize", resizeRenderer);
+window.visualViewport?.addEventListener("resize", resizeRenderer);
+window.visualViewport?.addEventListener("scroll", resizeRenderer);
 
 $("enter").onclick = () => {
   sound.resume();
@@ -1056,10 +1291,12 @@ $("enter").onclick = () => {
 $("credits-open").onclick = () => {
   hide("title");
   show("credits");
+  syncMenuMusic();
 };
 $("credits-close").onclick = () => {
   hide("credits");
   show("title");
+  syncMenuMusic();
 };
 $("launch").onclick = () => {
   sound.resume();
@@ -1071,6 +1308,7 @@ $("to-builder").onclick = () => {
   show("builder");
   renderStack();
   void selectVehicle(compileParts("Custom", partIds), partIds);
+  syncMenuMusic();
 };
 $("builder-back").onclick = () => goHangar();
 $("builder-fly").onclick = () => {
@@ -1082,6 +1320,7 @@ function setPaused(v: boolean): void {
   paused = v;
   if (paused) show("pause");
   else hide("pause");
+  syncMenuMusic();
 }
 
 $("resume").onclick = () => setPaused(false);
@@ -1100,6 +1339,7 @@ $("end-hangar").onclick = () => {
 $("music-btn").onclick = () => {
   sound.resume();
   $("help").classList.toggle("hidden");
+  syncMenuMusic();
 };
 $("music-file").onchange = () => {
   const file = $("music-file") as HTMLInputElement;
@@ -1123,8 +1363,11 @@ function wireTouchUi(): void {
     knob.style.transform = `translate(${px}px, ${py}px)`;
   };
   stick.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragging = false;
     stickDrag = true;
-    stick.setPointerCapture(e.pointerId);
+    capturePointer(stick, e.pointerId);
     const b = stick.getBoundingClientRect();
     stickCx = b.left + b.width / 2;
     stickCy = b.top + b.height / 2;
@@ -1180,6 +1423,10 @@ function wireTouchUi(): void {
         sasOn = !sasOn;
         toast(sasOn ? "SAS on" : "SAS off");
       }
+      if (act === "view") {
+        resetView();
+        toast("Camera reset");
+      }
       if (act === "path") {
         showPath3d = !showPath3d;
         pathLine.visible = showPath3d && mode === "flight" && launched;
@@ -1196,43 +1443,82 @@ function wireTouchUi(): void {
     playerThrottle = Math.max(0, Math.min(1, t));
   };
   tv.addEventListener("pointerdown", (e) => {
-    tv.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+    dragging = false;
+    throttleDrag = true;
+    capturePointer(tv, e.pointerId);
     setThrottleFromY(e.clientY);
   });
+  const endThrottle = (): void => {
+    throttleDrag = false;
+  };
+  tv.addEventListener("pointerup", endThrottle);
+  tv.addEventListener("pointercancel", endThrottle);
   tv.addEventListener("pointermove", (e) => {
     if (!tv.hasPointerCapture(e.pointerId)) return;
     setThrottleFromY(e.clientY);
   });
 
-  $("map-open").onclick = () => toggleWorldMap();
-  $("map-close").onclick = () => {
-    orbitMap.setOpen(false);
-    worldMap.setOpen(false);
+  $("map-open").onclick = (e) => {
+    e.stopPropagation();
+    toggleWorldMap();
   };
+  $("map-open").addEventListener(
+    "pointerdown",
+    (e) => {
+      e.stopPropagation();
+    },
+    { capture: true },
+  );
+  $("map-close").onclick = () => setMapOpen(false);
   const worldBtn = document.getElementById("world-btn");
   worldBtn?.addEventListener("click", () => toggleWorldMap());
   const stagePc = document.getElementById("stage-pc");
   stagePc?.addEventListener("click", () => fireStage());
   $("pause-chip").onclick = () => {
-    if (orbitMap?.isOpen()) {
-      orbitMap.setOpen(false);
-      worldMap.setOpen(false);
+    if (isMapOpen()) {
+      setMapOpen(false);
       return;
     }
     setPaused(!paused);
   };
 }
 
+function blockSafariPageZoom(): void {
+  const block = (e: Event): void => {
+    e.preventDefault();
+  };
+  document.addEventListener("gesturestart", block, { passive: false });
+  document.addEventListener("gesturechange", block, { passive: false });
+  document.addEventListener("gestureend", block, { passive: false });
+  let lastTouchEnd = 0;
+  document.addEventListener(
+    "touchend",
+    (e) => {
+      const now = performance.now();
+      const target = e.target as HTMLElement | null;
+      const ui = target?.closest(
+        "button, a, input, aside, .stick, .throttle-v, .card-btn, .part-btn, .hud-chip, .screen, #hud, #map-wrap, #gpu-reset",
+      );
+      if (!ui && now - lastTouchEnd < 320) e.preventDefault();
+      lastTouchEnd = now;
+    },
+    { passive: false },
+  );
+}
+
 async function boot(): Promise<void> {
+  blockSafariPageZoom();
   const earthMap = await loadEarthTexture(gfx.earthAnisotropy);
   scenery = buildScenery(earthMap, gfx);
   scene.add(scenery.sky, scenery.earth, scenery.clouds, scenery.atmo, scenery.karman, scenery.patch, scenery.site, scenery.pad);
   scene.add(scenery.sun, scenery.sun.target, scenery.fill, scenery.bounce);
   particles = new ExhaustParticles(scene, gfx.particleMax, gfx.particleRate);
-  orbitMap = new OrbitMap(
-    document.querySelector<HTMLCanvasElement>("#orbit-map")!,
-    document.getElementById("map-wrap") ?? undefined,
-  );
+  // 2D earth.jpg disk is retired. Do not pass #map-wrap into OrbitMap — that hid Close on iPhone.
+  if (!device.showTouchUi) {
+    orbitMap = new OrbitMap(document.querySelector<HTMLCanvasElement>("#orbit-map")!);
+  }
   worldMap = new WorldMap();
   scene.add(worldMap.root);
   launchSite = defaultSiteForVehicle(spec.id);
@@ -1240,10 +1526,21 @@ async function boot(): Promise<void> {
   buildHangar();
   buildParts();
   wireTouchUi();
+  $("vehicle-prev").onclick = () => shiftVehicle(-1);
+  $("vehicle-next").onclick = () => shiftVehicle(1);
+  document.getElementById("gpu-continue")?.addEventListener("click", () => {
+    gpuLost = false;
+    frameErrors = 0;
+    hideGpuOverlay();
+    clock = performance.now();
+  });
+  document.getElementById("gpu-reload")?.addEventListener("click", () => {
+    window.location.reload();
+  });
   writeDetail(spec);
   void selectVehicle(spec);
   syncPadDress(scenery, missionById(missionId).dressRehearsal);
-  if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  if ("serviceWorker" in navigator && import.meta.env.PROD && !Capacitor.isNativePlatform()) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   requestAnimationFrame(frame);

@@ -18,6 +18,19 @@ export interface GfxSettings {
   particleRate: number;
   earthAnisotropy: number;
   powerPreference: WebGLPowerPreference;
+  /** Reuse GLB textures in-place; Standard-only materials. */
+  liteGltf: boolean;
+  glbLoadTimeoutMs: number;
+  cameraZoomMax: number;
+  /** Skip mega KSC/Starbase meshes — a simple pad only. */
+  litePad: boolean;
+  /** Downscale GLB maps so iOS does not jetsam 4K atlases. */
+  maxTextureSize: number;
+  envMapSize: number;
+  earthMaxDim: number;
+  padLights: boolean;
+  /** Expensive cloud noise sphere; off on iPhone. */
+  mapClouds: boolean;
 }
 
 export interface DeviceProfile {
@@ -26,12 +39,13 @@ export interface DeviceProfile {
   touchPrimary: boolean;
   showTouchUi: boolean;
   showKeyboardUi: boolean;
+  appleTouch: boolean;
 }
 
 function isAppleTouchUa(): boolean {
   const ua = navigator.userAgent;
   if (/iPad|iPhone|iPod/i.test(ua)) return true;
-  // iPadOS 13+ desktop UA
+  // iPadOS 13+ desktop UA ("Macintosh" + touch)
   return navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua);
 }
 
@@ -59,23 +73,35 @@ function classifyKind(touchPrimary: boolean): DeviceKind {
 
 export function gfxForProfile(profile: DeviceProfile): GfxSettings {
   if (profile.touchPrimary) {
-    const dpr = window.devicePixelRatio || 1;
+    const phone = profile.kind === "phone";
+    const apple = profile.appleTouch;
+    // iPhone Pro Max is 3x DPR; 2–3x backing store + log-depth Earth hangs the GPU.
+    const pixelRatioCap = apple || phone ? 1 : 1.25;
     return {
       tier: "mobile",
-      pixelRatioCap: Math.min(dpr, dpr > 2 ? 1 : 1.25),
+      pixelRatioCap,
       shadows: false,
-      shadowMapSize: 512,
-      earthSegments: [72, 36],
-      cloudSegments: [48, 24],
-      atmoSegments: [48, 24],
-      karmanSegments: [32, 16],
-      skySegments: [32, 20],
-      patchGrid: 36,
+      shadowMapSize: 256,
+      earthSegments: phone ? [48, 24] : [64, 32],
+      cloudSegments: [20, 12],
+      atmoSegments: [32, 16],
+      karmanSegments: [20, 12],
+      skySegments: [20, 14],
+      patchGrid: 16,
       patchEnabled: false,
-      particleMax: 1200,
-      particleRate: 0.42,
-      earthAnisotropy: 4,
+      particleMax: phone ? 240 : 420,
+      particleRate: 0.16,
+      earthAnisotropy: 1,
       powerPreference: "default",
+      liteGltf: true,
+      glbLoadTimeoutMs: 18_000,
+      cameraZoomMax: 6,
+      litePad: true,
+      maxTextureSize: 1024,
+      envMapSize: 256,
+      earthMaxDim: 2048,
+      padLights: false,
+      mapClouds: false,
     };
   }
   return {
@@ -94,10 +120,20 @@ export function gfxForProfile(profile: DeviceProfile): GfxSettings {
     particleRate: 1,
     earthAnisotropy: 16,
     powerPreference: "high-performance",
+    liteGltf: false,
+    glbLoadTimeoutMs: 180_000,
+    cameraZoomMax: 30,
+    litePad: false,
+    maxTextureSize: 4096,
+    envMapSize: 1024,
+    earthMaxDim: 4096,
+    padLights: true,
+    mapClouds: true,
   };
 }
 
 export function detectDevice(): DeviceProfile {
+  const appleTouch = isAppleTouchUa();
   const touchPrimary = queryTouchPrimary();
   const kind = classifyKind(touchPrimary);
   return {
@@ -105,6 +141,7 @@ export function detectDevice(): DeviceProfile {
     touchPrimary,
     showTouchUi: touchPrimary,
     showKeyboardUi: !touchPrimary,
+    appleTouch,
   };
 }
 
@@ -114,15 +151,19 @@ export let gfx: GfxSettings = gfxForProfile(device);
 function applyDeviceDom(profile: DeviceProfile): void {
   const root = document.documentElement;
   const body = document.body;
+  if (!body) return;
   root.dataset.device = profile.kind;
   root.dataset.touchUi = profile.showTouchUi ? "1" : "0";
   root.classList.toggle("device-phone", profile.kind === "phone");
   root.classList.toggle("device-tablet", profile.kind === "tablet");
   root.classList.toggle("device-desktop", profile.kind === "desktop");
+  root.classList.toggle("apple-touch", profile.appleTouch);
 
   body.classList.toggle("mobile", profile.touchPrimary);
   body.classList.toggle("touch", profile.touchPrimary);
   body.classList.toggle("desktop", !profile.touchPrimary);
+  body.classList.toggle("tablet", profile.kind === "tablet");
+  body.classList.toggle("phone", profile.kind === "phone");
   body.classList.toggle(
     "landscape",
     window.matchMedia("(orientation: landscape)").matches,

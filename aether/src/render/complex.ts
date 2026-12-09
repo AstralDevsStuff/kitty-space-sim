@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { gfx } from "../device";
 import { PadStyle } from "../sim/sites";
 import { attachFssLattice } from "./padExtras";
 
@@ -101,22 +102,22 @@ function std(color: number, roughness = 0.72, metalness = 0.08): THREE.MeshStand
 
 function box(w: number, h: number, d: number, mat: THREE.Material): THREE.Mesh {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-  m.castShadow = true;
-  m.receiveShadow = true;
+  m.castShadow = gfx.shadows;
+  m.receiveShadow = gfx.shadows;
   return m;
 }
 
 function cyl(rTop: number, rBot: number, h: number, mat: THREE.Material, seg = 20): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, seg), mat);
-  m.castShadow = true;
-  m.receiveShadow = true;
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, h, gfx.litePad ? 10 : seg), mat);
+  m.castShadow = gfx.shadows;
+  m.receiveShadow = gfx.shadows;
   return m;
 }
 
 function sphere(r: number, mat: THREE.Material): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), mat);
-  m.castShadow = true;
-  m.receiveShadow = true;
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, gfx.litePad ? 10 : 18, gfx.litePad ? 8 : 14), mat);
+  m.castShadow = gfx.shadows;
+  m.receiveShadow = gfx.shadows;
   return m;
 }
 
@@ -424,7 +425,23 @@ function buildCoastal(style: PadStyle): THREE.Group {
   return g;
 }
 
+function buildLitePad(style: PadStyle): THREE.Group {
+  const g = new THREE.Group();
+  g.name = style;
+  const conc = std(0xe8e4dc, 0.86, 0.04);
+  const steel = std(0xc5ccd3, 0.35, 0.7);
+  const dark = std(0x2a2927, 0.62, 0.18);
+  g.add(place(cyl(16, 18, 1.2, conc, 20), 0, 0, 0));
+  g.add(place(box(36, 0.28, 22, conc), 0, -0.45, 0));
+  g.add(place(box(6, 2.4, 18, dark), 0, -1.1, 8));
+  const th = style === "mahia" ? 22 : style === "starbase" ? 28 : 36;
+  g.add(place(box(3.4, th, 3.4, steel), 12, th / 2, 0));
+  g.add(place(box(10, 0.45, 0.45, steel), 5, th * 0.58, 0));
+  return g;
+}
+
 export function buildLaunchComplex(style: PadStyle): THREE.Group {
+  if (gfx.litePad) return buildLitePad(style);
   if (style === "ksc") return buildKsc();
   if (style === "starbase") return buildStarbase();
   return buildCoastal(style);

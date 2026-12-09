@@ -158,25 +158,60 @@ function configureEarthTexture(tex: THREE.Texture, anisotropy = 16): THREE.Textu
   return tex;
 }
 
+/** Downscale GPU uploads so iPhone does not jetsam 4K Earth / GLB atlases. */
+export function resizeTexture(tex: THREE.Texture, maxDim: number): THREE.Texture {
+  const img = tex.image as { width?: number; height?: number; complete?: boolean } | undefined;
+  const w = img?.width ?? 0;
+  const h = img?.height ?? 0;
+  if (!w || !h || Math.max(w, h) <= maxDim) return tex;
+  const scale = maxDim / Math.max(w, h);
+  const cw = Math.max(1, Math.round(w * scale));
+  const ch = Math.max(1, Math.round(h * scale));
+  const c = document.createElement("canvas");
+  c.width = cw;
+  c.height = ch;
+  const ctx = c.getContext("2d");
+  if (!ctx) return tex;
+  try {
+    ctx.drawImage(img as CanvasImageSource, 0, 0, cw, ch);
+  } catch {
+    return tex;
+  }
+  const out = new THREE.CanvasTexture(c);
+  out.colorSpace = tex.colorSpace;
+  out.wrapS = tex.wrapS;
+  out.wrapT = tex.wrapT;
+  out.flipY = tex.flipY;
+  out.anisotropy = tex.anisotropy;
+  out.needsUpdate = true;
+  tex.dispose();
+  return out;
+}
+
 /** Prefer `public/textures/earth.jpg`; procedural map only if the file cannot be loaded. */
 export async function loadEarthTexture(anisotropy = activeGfx.earthAnisotropy): Promise<THREE.Texture> {
   const loader = new THREE.TextureLoader();
   try {
-    return configureEarthTexture(await loader.loadAsync(EARTH_TEXTURE_URL), anisotropy);
+    let tex = configureEarthTexture(await loader.loadAsync(EARTH_TEXTURE_URL), anisotropy);
+    tex = resizeTexture(tex, activeGfx.earthMaxDim);
+    tex.anisotropy = anisotropy;
+    return tex;
   } catch {
     const t = makeEarthTexture();
-    t.anisotropy = Math.min(anisotropy, 8);
+    t.anisotropy = Math.min(anisotropy, 1);
     return t;
   }
 }
 
 export function makeEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const w = activeGfx.envMapSize;
+  const h = Math.max(64, Math.round(w / 2));
   const c = document.createElement("canvas");
-  c.width = 1024;
-  c.height = 512;
+  c.width = w;
+  c.height = h;
   const g = c.getContext("2d");
   if (!g) throw new Error("No 2D context");
-  const sky = g.createLinearGradient(0, 0, 0, 512);
+  const sky = g.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, "#6eb0ff");
   sky.addColorStop(0.28, "#9ccbff");
   sky.addColorStop(0.46, "#d7ebff");
@@ -186,17 +221,17 @@ export function makeEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   sky.addColorStop(0.78, "#2f4a32");
   sky.addColorStop(1, "#1a241c");
   g.fillStyle = sky;
-  g.fillRect(0, 0, 1024, 512);
+  g.fillRect(0, 0, w, h);
   g.fillStyle = "rgba(255,250,236,1)";
   g.beginPath();
-  g.arc(790, 108, 52, 0, Math.PI * 2);
+  g.arc(w * 0.77, h * 0.21, Math.max(8, w * 0.05), 0, Math.PI * 2);
   g.fill();
   g.fillStyle = "rgba(255,255,255,0.22)";
   g.beginPath();
-  g.ellipse(420, 188, 340, 28, 0, 0, Math.PI * 2);
+  g.ellipse(w * 0.41, h * 0.37, w * 0.33, h * 0.055, 0, 0, Math.PI * 2);
   g.fill();
   g.beginPath();
-  g.ellipse(700, 200, 220, 22, 0.1, 0, Math.PI * 2);
+  g.ellipse(w * 0.68, h * 0.39, w * 0.21, h * 0.043, 0.1, 0, Math.PI * 2);
   g.fill();
   const tex = new THREE.CanvasTexture(c);
   tex.mapping = THREE.EquirectangularReflectionMapping;
@@ -228,6 +263,7 @@ const groundFrag = /* glsl */ `
   uniform sampler2D uMap;
   uniform vec3 uSun;
   uniform float uSpaceGlow;
+  uniform float uAmbient;
   varying vec3 vNormal;
   varying vec3 vWorld;
   #include <common>
@@ -244,7 +280,7 @@ const groundFrag = /* glsl */ `
     float ndl = max(dot(n, normalize(uSun)), 0.0);
     float wrap = max(dot(n, normalize(uSun + n * 0.15)), 0.0);
     float ocean = smoothstep(0.04, 0.22, day.b - max(day.r, day.g * 0.9));
-    vec3 col = day * (0.18 + 0.88 * wrap);
+    vec3 col = day * (uAmbient + 0.88 * wrap);
     col += vec3(0.05, 0.08, 0.16) * (1.0 - ndl);
     col = mix(col, day * 1.08, 0.1);
     vec3 viewDir = normalize(cameraPosition - vWorld);
@@ -265,6 +301,7 @@ function groundMaterial(map: THREE.Texture): THREE.ShaderMaterial {
       uMap: { value: map },
       uSun: { value: sunDir.clone() },
       uSpaceGlow: { value: 0 },
+      uAmbient: { value: 0.22 },
     },
     vertexShader: groundVert,
     fragmentShader: groundFrag,
@@ -319,7 +356,7 @@ export function buildScenery(earthMap: THREE.Texture, gfx: GfxSettings = activeG
   const th = towerHeight(DEFAULT_SITE.padStyle);
   const pad = makePad(DEFAULT_SITE.padStyle, th);
   const convoy = buildPadConvoy(DEFAULT_SITE.padStyle, false);
-  const padLights = buildPadLights();
+  const padLights = gfx.padLights ? buildPadLights() : new THREE.Group();
   pad.add(convoy);
   pad.add(padLights);
 
@@ -402,71 +439,73 @@ function makePatch(map: THREE.Texture, grid = 80): THREE.Mesh {
 
 function padSiteTexture(style: PadStyle): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 1024;
+  const S = activeGfx.litePad ? 256 : 1024;
+  const k = S / 1024;
+  canvas.width = S;
+  canvas.height = S;
   const g = canvas.getContext("2d");
   if (!g) throw new Error("No 2D context");
   if (style === "starbase") {
     g.fillStyle = "#c4a574";
-    g.fillRect(0, 0, 1024, 1024);
-    for (let i = 0; i < 40; i++) {
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < (activeGfx.litePad ? 12 : 40); i++) {
       g.fillStyle = `rgba(120, 100, 70, ${0.12 + (i % 3) * 0.05})`;
-      g.fillRect((i * 131) % 900, (i * 67) % 900, 120, 80);
+      g.fillRect(((i * 131) % 900) * k, ((i * 67) % 900) * k, 120 * k, 80 * k);
     }
     g.fillStyle = "#9a968e";
     g.beginPath();
-    g.ellipse(512, 520, 180, 140, 0, 0, Math.PI * 2);
+    g.ellipse(512 * k, 520 * k, 180 * k, 140 * k, 0, 0, Math.PI * 2);
     g.fill();
   } else if (style === "vandenberg") {
     g.fillStyle = "#1a4e84";
-    g.fillRect(0, 0, 1024, 400);
+    g.fillRect(0, 0, S, 400 * k);
     g.fillStyle = "#2d5a45";
-    g.fillRect(0, 380, 1024, 644);
+    g.fillRect(0, 380 * k, S, 644 * k);
     g.fillStyle = "#8a877f";
-    g.fillRect(420, 460, 200, 100);
+    g.fillRect(420 * k, 460 * k, 200 * k, 100 * k);
   } else if (style === "baikonur") {
     g.fillStyle = "#8f9a6a";
-    g.fillRect(0, 0, 1024, 1024);
+    g.fillRect(0, 0, S, S);
     g.fillStyle = "#6a7a52";
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < (activeGfx.litePad ? 16 : 50); i++) {
       g.beginPath();
-      g.ellipse(100 + (i * 83) % 820, 120 + (i * 59) % 780, 60, 25, 0, 0, Math.PI * 2);
+      g.ellipse((100 + (i * 83) % 820) * k, (120 + (i * 59) % 780) * k, 60 * k, 25 * k, 0, 0, Math.PI * 2);
       g.fill();
     }
     g.fillStyle = "#a39a8e";
-    g.fillRect(430, 480, 180, 90);
+    g.fillRect(430 * k, 480 * k, 180 * k, 90 * k);
   } else if (style === "mahia") {
     g.fillStyle = "#0e4a7a";
-    g.fillRect(0, 0, 1024, 520);
+    g.fillRect(0, 0, S, 520 * k);
     g.fillStyle = "#1f5a3a";
-    g.fillRect(0, 500, 1024, 524);
+    g.fillRect(0, 500 * k, S, 524 * k);
     g.fillStyle = "#9a968e";
     g.beginPath();
-    g.ellipse(512, 540, 90, 70, 0, 0, Math.PI * 2);
+    g.ellipse(512 * k, 540 * k, 90 * k, 70 * k, 0, 0, Math.PI * 2);
     g.fill();
   } else {
     g.fillStyle = "#123e5c";
-    g.fillRect(0, 0, 1024, 1024);
-    for (let i = 0; i < 80; i++) {
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < (activeGfx.litePad ? 20 : 80); i++) {
       g.fillStyle = `rgba(8, 40, 64, ${0.15 + (i % 5) * 0.04})`;
       g.beginPath();
-      g.ellipse(200 + (i * 97) % 800, 180 + (i * 53) % 700, 80 + (i % 7) * 20, 30 + (i % 4) * 10, i, 0, Math.PI * 2);
+      g.ellipse((200 + (i * 97) % 800) * k, (180 + (i * 53) % 700) * k, (80 + (i % 7) * 20) * k, (30 + (i % 4) * 10) * k, i, 0, Math.PI * 2);
       g.fill();
     }
     g.fillStyle = "#1f6a45";
     g.beginPath();
-    g.ellipse(512, 470, 340, 260, -0.4, 0, Math.PI * 2);
+    g.ellipse(512 * k, 470 * k, 340 * k, 260 * k, -0.4, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = "#c2b48a";
     g.beginPath();
-    g.ellipse(560, 430, 220, 120, 0.2, 0, Math.PI * 2);
+    g.ellipse(560 * k, 430 * k, 220 * k, 120 * k, 0.2, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = "#8a877f";
-    g.fillRect(430, 470, 220, 90);
+    g.fillRect(430 * k, 470 * k, 220 * k, 90 * k);
     g.fillStyle = "#3e3a36";
-    g.fillRect(500, 500, 28, 70);
+    g.fillRect(500 * k, 500 * k, 28 * k, 70 * k);
     g.fillStyle = "#d8d4cc";
-    g.fillRect(250, 512, 520, 10);
+    g.fillRect(250 * k, 512 * k, 520 * k, 10 * k);
   }
   return canvas;
 }
@@ -479,7 +518,7 @@ function makeSite(lat: number, lon: number, style: PadStyle): THREE.Mesh {
 function buildSiteMesh(lat: number, lon: number, canvas: HTMLCanvasElement, style: PadStyle): THREE.Mesh {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const n = 48;
+  const n = activeGfx.litePad ? 20 : 48;
   const radius = 42_000;
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(n * n * 3);
@@ -527,7 +566,7 @@ function buildSiteMesh(lat: number, lon: number, canvas: HTMLCanvasElement, styl
     metalness: 0.02,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
+  mesh.receiveShadow = activeGfx.shadows;
   mesh.userData.anchor = origin;
   mesh.userData.padStyle = style;
   void north;
@@ -699,12 +738,16 @@ function atmoMaterial(): THREE.ShaderMaterial {
 /** Space-globe view: stronger limb, dim fill, starfield altitude. */
 export function applyMapView(scenery: Scenery, active: boolean): void {
   const atmoMat = scenery.atmo.material as THREE.ShaderMaterial;
-  atmoMat.uniforms.uLimbBoost.value = active ? 1.65 : 1;
-  scenery.atmo.scale.setScalar(active ? 1.05 : 1);
-  scenery.fill.intensity = active ? 0.28 : 2.05;
-  scenery.bounce.intensity = active ? 0.15 : 1.15;
+  atmoMat.uniforms.uLimbBoost.value = active ? 1.85 : 1;
+  scenery.atmo.scale.setScalar(active ? 1.06 : 1);
+  scenery.fill.intensity = active ? 0.42 : 2.05;
+  scenery.bounce.intensity = active ? 0.35 : 1.15;
   const earthMat = scenery.earth.material as THREE.ShaderMaterial;
-  earthMat.uniforms.uSpaceGlow.value = active ? 1 : 0;
+  earthMat.uniforms.uSpaceGlow.value = active ? 1.35 : 0;
+  earthMat.uniforms.uAmbient.value = active ? 0.58 : 0.22;
+  if (active) {
+    scenery.sun.intensity = Math.max(scenery.sun.intensity, 8.2);
+  }
 }
 
 function karmanMaterial(): THREE.ShaderMaterial {
@@ -819,7 +862,7 @@ export function updateScenery(scenery: Scenery, focus: V3, alt: number, dt: numb
 
   const showGlobe = alt > 28_000;
   scenery.earth.visible = showGlobe;
-  scenery.clouds.visible = alt > 22_000;
+  scenery.clouds.visible = activeGfx.mapClouds && alt > 22_000;
   scenery.atmo.visible = alt > 28_000;
   scenery.karman.visible = alt > 70_000;
   const patchOn =
@@ -944,7 +987,7 @@ export function plumeMaterial(color: THREE.Color): THREE.ShaderMaterial {
 }
 
 export function makePlume(color: [number, number, number], radius: number, length: number): THREE.Mesh {
-  const geo = new THREE.ConeGeometry(1, 1, 28, 1, true);
+  const geo = new THREE.ConeGeometry(1, 1, activeGfx.liteGltf ? 10 : 28, 1, true);
   geo.rotateX(Math.PI);
   geo.translate(0, -0.5, 0);
   const mesh = new THREE.Mesh(geo, plumeMaterial(new THREE.Color(color[0], color[1], color[2])));

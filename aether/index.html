@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#1a2838" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -19,14 +19,23 @@
     <canvas id="view"></canvas>
     <div id="map-wrap" class="hidden">
       <canvas id="orbit-map" class="hidden" width="800" height="800"></canvas>
-      <button type="button" id="map-close">Close map</button>
+      <button type="button" id="map-close">Close</button>
       <aside id="map-legend">
-        <p class="eyebrow">Orbital chart</p>
+        <p class="eyebrow">Earth</p>
         <p id="map-selected" class="map-site-name">Launch site</p>
-        <p class="fine">Drag to spin the globe · click a pad dot · <b>M</b> or Close to exit</p>
-        <p class="fine map-legend-keys"><span class="map-key">○</span> pad · <span class="map-key craft">◆</span> your vehicle in flight</p>
+        <p class="fine">Live 3D globe — drag to spin, tap a pad to select it. Close when done.</p>
+        <p class="fine map-legend-keys"><span class="map-key">●</span> launch pad · <span class="map-key craft">◆</span> your craft</p>
       </aside>
-      <p class="map-hint">Drag to spin Earth · click a pad · M / Close to leave</p>
+      <p class="map-hint">Drag to spin Earth · tap a pad · Close to leave</p>
+    </div>
+    <div id="gpu-reset" class="hidden" role="alert">
+      <div class="card">
+        <p class="eyebrow">GPU reset</p>
+        <h2 id="gpu-reset-title">Graphics hitch</h2>
+        <p id="gpu-reset-copy">Safari reset the GPU. Wait a moment, then continue — or reload if the sky stays black.</p>
+        <button type="button" id="gpu-continue" class="primary">Continue</button>
+        <button type="button" id="gpu-reload">Reload</button>
+      </div>
     </div>
     <div id="banner" class="hidden">
       <p class="eyebrow">100 km</p>
@@ -59,14 +68,18 @@
 
     <section id="hangar" class="screen hidden">
       <header class="top">
-        <div>
-          <p class="eyebrow">Hangar</p>
-          <h2 id="vehicle-name">Falcon 9</h2>
+        <div class="vehicle-head">
+          <button type="button" id="vehicle-prev" class="pager-btn" aria-label="Previous vehicle">‹</button>
+          <div>
+            <p class="eyebrow">Hangar</p>
+            <h2 id="vehicle-name">Falcon 9</h2>
+          </div>
+          <button type="button" id="vehicle-next" class="pager-btn" aria-label="Next vehicle">›</button>
         </div>
-        <div class="row">
+        <div class="row hangar-actions">
           <button type="button" id="world-btn">World</button>
-          <button id="to-builder">Build</button>
-          <button id="launch" class="primary">Launch</button>
+          <button type="button" id="to-builder">Build</button>
+          <button type="button" id="launch" class="primary">Launch</button>
         </div>
       </header>
       <aside id="vehicle-list"></aside>
@@ -109,6 +122,7 @@
           <span id="warp-label" class="warp-readout">×1</span>
           <button type="button" class="hud-chip" data-act="warp-up" title="Faster">+</button>
           <button type="button" id="sas-chip" class="hud-chip" data-act="sas">SAS</button>
+          <button type="button" class="hud-chip" data-act="view" title="Reset camera (V)">View</button>
         </div>
       </div>
       <div class="hud-tr">
@@ -173,7 +187,8 @@
           <li><b>L</b> or <b>Path</b> — optional orange 3D trajectory (off by default)</li>
           <li><b>[ ]</b> or ± Warp · <b>Esc</b> pause · drag the sky to look around · scroll to zoom</li>
           <li>Hangar missions: <b>Pad dress rehearsal</b>, <b>Kármán hop</b>, <b>Orbit attempt</b></li>
-          <li><b>iPhone:</b> <code>npm run build</code> then <code>npm run preview</code> (or HTTPS host) → Safari → Share → <b>Add to Home Screen</b></li>
+          <li><b>Android:</b> real install is the APK from <code>npm run android:apk</code> — see <code>ANDROID.md</code></li>
+          <li><b>iPhone:</b> App Store binaries need a Mac. Without one: Safari → Share → Add to Home Screen</li>
         </ul>
         <p class="fine">Spaceflight Simulator’s Cosmic Ocean (Prism) is not bundled — that recording is theirs, and I will not rip it from YouTube. If you own a copy, pick the file below and it loops in flight.</p>
         <label class="file">
